@@ -49,8 +49,6 @@ services:
         condition: service_healthy
     profiles: ["queued"]
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
 
 volumes:
   dataflow-postgres:

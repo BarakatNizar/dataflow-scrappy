@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from fastapi import HTTPException, status
 from pwdlib import PasswordHash
 
-
 _PASSWORD_HASHER = PasswordHash.recommended()
 DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("dataflow-password-timing-placeholder")
 _HOST_PATTERN = re.compile(
