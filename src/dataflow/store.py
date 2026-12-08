@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
@@ -37,6 +38,12 @@ from dataflow.security import (
     utc_now,
     verify_password,
 )
+
+
+# Alembic uses a process-global EnvironmentContext proxy. Serialize calls to
+# command.upgrade inside this process; PostgreSQL advisory locks serialize
+# separate processes and replicas.
+_ALEMBIC_COMMAND_LOCK = Lock()
 
 
 @contextmanager
@@ -94,7 +101,8 @@ def _run_schema_migrations(settings: Settings) -> None:
         settings.resolved_database_url.replace("%", "%%"),
     )
     config.attributes["dataflow_settings"] = settings
-    command.upgrade(config, "head")
+    with _ALEMBIC_COMMAND_LOCK:
+        command.upgrade(config, "head")
 
 
 def _initialize_workspace(settings: Settings, bind=None) -> None:
