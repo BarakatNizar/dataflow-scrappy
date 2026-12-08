@@ -1,7 +1,7 @@
 import ipaddress
 import re
 import socket
-from urllib.parse import urlsplit
+import urllib.parse
 
 from fastapi import HTTPException, status
 
@@ -54,7 +54,7 @@ def ensure_public_resolution(hostname: str, port: int = 443) -> None:
 
 
 def validate_source_url(url: str, allowed_hostname: str) -> str:
-    parsed = urlsplit(url)
+    parsed = urllib.parse.urlsplit(url)
 
     if parsed.scheme != "https":
         raise HTTPException(
