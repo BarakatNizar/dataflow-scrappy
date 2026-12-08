@@ -497,6 +497,11 @@ def update_member_role(
     actor_role: str,
 ) -> bool:
     with db_session(settings) as session:
+        session.scalar(
+            select(Workspace)
+            .where(Workspace.id == workspace_id)
+            .with_for_update()
+        )
         membership = session.scalar(
             select(Membership).where(
                 Membership.id == membership_id,
@@ -529,6 +534,11 @@ def remove_member(
     actor_role: str,
 ) -> bool:
     with db_session(settings) as session:
+        session.scalar(
+            select(Workspace)
+            .where(Workspace.id == workspace_id)
+            .with_for_update()
+        )
         membership = session.scalar(
             select(Membership).where(
                 Membership.id == membership_id,
@@ -712,14 +722,16 @@ def claim_run_for_worker(
     workspace_id: str,
     *,
     lease_seconds: int,
-) -> bool:
+) -> str:
     now = utc_now()
     with db_session(settings) as session:
         run = session.scalar(
-            select(ExtractionRun).where(
+            select(ExtractionRun)
+            .where(
                 ExtractionRun.id == run_id,
                 ExtractionRun.workspace_id == workspace_id,
             )
+            .with_for_update()
         )
         if run is None:
             return "missing"
@@ -963,10 +975,12 @@ def get_run(
 def delete_run(settings: Settings, workspace_id: str, run_id: str) -> bool:
     with db_session(settings) as session:
         run = session.scalar(
-            select(ExtractionRun).where(
+            select(ExtractionRun)
+            .where(
                 ExtractionRun.id == run_id,
                 ExtractionRun.workspace_id == workspace_id,
             )
+            .with_for_update()
         )
         if run is None:
             return False
