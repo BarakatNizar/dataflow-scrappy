@@ -71,7 +71,12 @@ def execute_extraction(
         payload = json.loads(decrypt_queue_payload(settings, encrypted_payload))
         source_url = payload["source_url"]
         hostname = payload["hostname"]
-        result = asyncio.run(collect(source_url, hostname, settings))
+        source = store.get_enabled_source(settings, workspace_id, hostname)
+        if source is None:
+            raise RuntimeError(
+                "The source was disabled or removed before the queued extraction started."
+            )
+        result = asyncio.run(collect(source_url, source["hostname"], settings))
         duration_ms = round((time.perf_counter() - started) * 1000)
         store.finish_run(
             settings,

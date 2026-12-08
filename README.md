@@ -324,7 +324,7 @@ GitHub Actions runs backend tests on SQLite and PostgreSQL, dashboard type check
 - Apply dependency and base-image updates regularly.
 - Collect only from sources you own or are authorized to access, respecting source terms and rate limits.
 
-The Celery publisher uses a transactional database outbox with retry leases. Worker claims are idempotent and recover stale running jobs after a worker process is lost. Outbox payloads are Fernet-encrypted at rest in the database and in transit through Redis; preserve the encryption key securely and drain queued messages before rotating it.
+The Celery publisher uses a transactional database outbox with retry leases. Worker claims are idempotent and recover stale running jobs after a worker process is lost. Workers re-check source enablement immediately before fetching, so a disabled source is not used by an already queued job. Outbox payloads are Fernet-encrypted at rest in the database and in transit through Redis; preserve the encryption key securely and drain queued messages before rotating it.
 
 The repository provides a production-oriented deployment baseline. A public SaaS launch still requires operational choices such as a managed email provider for account recovery/invitations, external observability/alerting, documented incident response, and capacity/security review for the actual deployment environment.
 
