@@ -5,7 +5,6 @@ import urllib.parse
 
 from fastapi import HTTPException, status
 
-
 _HOST_PATTERN = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z"
 )

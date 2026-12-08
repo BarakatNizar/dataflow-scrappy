@@ -98,7 +98,7 @@ The overview presents total runs, success rate, average successful extraction du
 Register a display name and exact DNS hostname. The hostname must resolve to public IP addresses when it is added. Disable a source to immediately prevent new extraction requests from using it. Subdomains are not implicitly trusted.
 
 ### Runs
-Search by source URL or page title, filter by status, inspect a full result, copy the output, and delete an individual run record.
+Search by source URL or page title, filter by status, inspect a full result, copy the output, download the result as JSON, and delete an individual run record.
 
 ### Settings
 Inspect the live timeout, response-size, concurrency, session, storage, and cookie configuration.
