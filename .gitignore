@@ -13,3 +13,10 @@ venv/
 !.env.example
 dist/
 build/
+dashboard/node_modules/
+dashboard/.next/
+dashboard/out/
+data/
+*.sqlite
+*.sqlite3
+*.db

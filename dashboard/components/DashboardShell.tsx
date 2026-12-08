@@ -278,6 +278,28 @@ function RunDetail({ run, onClose, onCopy, onDelete }: {
   run: Run; onClose: () => void; onCopy: (value: string) => void; onDelete: (run: Run) => void;
 }) {
   const output = run.data !== undefined ? JSON.stringify(run.data, null, 2) : run.text || "No content was extracted.";
+  const exportContent = JSON.stringify({
+    source_url: run.source_url,
+    status: run.status,
+    content_type: run.content_type,
+    upstream_status: run.upstream_status,
+    created_at: run.created_at,
+    finished_at: run.finished_at,
+    duration_ms: run.duration_ms,
+    result: run.data !== undefined ? run.data : run.text,
+    error: run.error,
+  }, null, 2);
+  function downloadResult() {
+    const blob = new Blob([exportContent], { type: "application/json" });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = "dataflow-" + run.id + ".json";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(objectUrl);
+  }
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="detail-panel" role="dialog" aria-modal="true" aria-labelledby="detail-title">
       <div className="detail-top"><div><p className="eyebrow">EXTRACTION DETAIL</p><h2 id="detail-title">{run.title || "Collected result"}</h2></div><button className="icon-button close-button" onClick={onClose} aria-label="Close detail">×</button></div>
@@ -285,7 +307,7 @@ function RunDetail({ run, onClose, onCopy, onDelete }: {
       <div className="detail-url"><span>{run.source_url}</span><button className="icon-button" onClick={() => onCopy(run.source_url)}>Copy URL</button></div>
       <div className="detail-metrics"><div><span>HTTP status</span><strong>{run.upstream_status ?? "—"}</strong></div><div><span>Duration</span><strong>{formatDuration(run.duration_ms)}</strong></div><div><span>Content type</span><strong>{run.content_type || "—"}</strong></div></div>
       {run.error ? <div className="result-error">{run.error}</div> : null}
-      <div className="result-heading"><strong>Extracted output</strong><button className="secondary-button compact" onClick={() => onCopy(output)}>Copy result</button></div>
+      <div className="result-heading"><strong>Extracted output</strong><div className="result-actions"><button className="secondary-button compact" onClick={() => onCopy(output)}>Copy result</button><button className="secondary-button compact" onClick={downloadResult}>Download JSON</button></div></div>
       <pre className="result-code">{output}</pre>
       <div className="detail-footer"><span>Created {formatDate(run.created_at)}</span><button className="danger-button" onClick={() => onDelete(run)}>Delete record</button></div>
     </section>

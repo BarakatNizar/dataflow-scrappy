@@ -270,6 +270,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 duration_ms=duration_ms,
                 result=result,
             )
+        except asyncio.CancelledError:
+            duration_ms = round((time.perf_counter() - started) * 1000)
+            store.finish_run(
+                config,
+                run["id"],
+                status="failed",
+                duration_ms=duration_ms,
+                error="The extraction request was cancelled.",
+            )
+            raise
         except HTTPException as exc:
             duration_ms = round((time.perf_counter() - started) * 1000)
             store.finish_run(
