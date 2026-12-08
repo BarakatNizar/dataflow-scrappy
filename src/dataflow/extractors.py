@@ -10,17 +10,16 @@ from dataflow.config import Settings
 from dataflow.schemas import ExtractionResult
 
 
-class UpstreamResponseError(Exception):
-    pass
-
-
 def _extract_response(
     response: httpx.Response,
     source_url: str,
     settings: Settings,
 ) -> ExtractionResult:
     if response.status_code >= 400:
-        raise UpstreamResponseError(f"Upstream returned HTTP {response.status_code}.")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"The upstream source returned HTTP {response.status_code}.",
+        )
 
     body = response.content
     content_type = response.headers.get("content-type", "").split(";", maxsplit=1)[0].lower()
