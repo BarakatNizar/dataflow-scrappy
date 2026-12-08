@@ -391,7 +391,9 @@ def create_workspace(
     )
     with db_session(settings) as session:
         session.add(workspace)
+        session.flush()
         session.add(membership)
+        session.flush()
     return _workspace_view(workspace, membership)
 
 

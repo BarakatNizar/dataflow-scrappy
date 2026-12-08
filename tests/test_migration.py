@@ -67,16 +67,18 @@ def create_legacy_v1_database(path):
             )
             """
         )
+        legacy_token_hash = hashlib.sha256("legacy-token".encode("utf-8")).hexdigest()
         connection.execute(
             """
             INSERT INTO sessions (token_hash, username, expires_at, created_at)
-            VALUES (
-                hashlib.sha256('legacy-token'.encode('utf-8')).hexdigest(),
-                'operator',
-                '2099-01-01T00:00:00+00:00',
-                '2026-01-01T00:00:00+00:00'
-            )
-            """
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                legacy_token_hash,
+                "operator",
+                "2099-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
         )
         connection.commit()
     finally:

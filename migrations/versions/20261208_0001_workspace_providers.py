@@ -52,33 +52,43 @@ def upgrade() -> None:
                     f"ALTER TABLE {table_name} ADD COLUMN {column_name} {sql_type}"
                 )
 
-    workspace_id = "default-workspace-v2"
-    now = datetime.now(UTC).isoformat()
-    connection.execute(
-        text(
-            """
-            INSERT INTO workspaces (id, name, created_at)
-            SELECT :id, 'My workspace', :created_at
-            WHERE NOT EXISTS (SELECT 1 FROM workspaces)
-            """
-        ),
-        {"id": workspace_id, "created_at": now},
-    )
-    default_workspace = connection.execute(
-        text("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+    legacy_source_count = connection.execute(
+        text("SELECT COUNT(*) FROM sources")
+    ).scalar_one()
+    legacy_run_count = connection.execute(
+        text("SELECT COUNT(*) FROM extraction_runs")
     ).scalar_one()
 
-    connection.execute(
-        text("UPDATE sources SET workspace_id = :workspace_id WHERE workspace_id IS NULL"),
-        {"workspace_id": default_workspace},
-    )
-    connection.execute(
-        text(
-            "UPDATE extraction_runs SET workspace_id = :workspace_id "
-            "WHERE workspace_id IS NULL"
-        ),
-        {"workspace_id": default_workspace},
-    )
+    # A fresh v2 database remains empty here; store.initialize creates its
+    # configured workspace and owner. Create a compatibility workspace only
+    # when actual v1 sources or runs need to be adopted.
+    if legacy_source_count or legacy_run_count:
+        workspace_id = "default-workspace-v2"
+        now = datetime.now(UTC).isoformat()
+        connection.execute(
+            text(
+                """
+                INSERT INTO workspaces (id, name, created_at)
+                SELECT :id, 'My workspace', :created_at
+                WHERE NOT EXISTS (SELECT 1 FROM workspaces)
+                """
+            ),
+            {"id": workspace_id, "created_at": now},
+        )
+        default_workspace = connection.execute(
+            text("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+        ).scalar_one()
+        connection.execute(
+            text("UPDATE sources SET workspace_id = :workspace_id WHERE workspace_id IS NULL"),
+            {"workspace_id": default_workspace},
+        )
+        connection.execute(
+            text(
+                "UPDATE extraction_runs SET workspace_id = :workspace_id "
+                "WHERE workspace_id IS NULL"
+            ),
+            {"workspace_id": default_workspace},
+        )
 
     # v1 sessions authenticated by username only. Force re-authentication so no
     # legacy cookie remains valid after identity and membership checks are enabled.
