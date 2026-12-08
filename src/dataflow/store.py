@@ -39,7 +39,6 @@ from dataflow.security import (
     verify_password,
 )
 
-
 # Alembic uses a process-global EnvironmentContext proxy. Serialize calls to
 # command.upgrade inside this process; PostgreSQL advisory locks serialize
 # separate processes and replicas.
