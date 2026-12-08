@@ -3,9 +3,9 @@ import json
 import pytest
 from cryptography.fernet import Fernet
 
+from dataflow import tasks
 from dataflow.config import Settings
 from dataflow.queueing import encrypt_queue_payload
-from dataflow import tasks
 
 
 def test_worker_rechecks_source_enablement_before_network_request(monkeypatch):

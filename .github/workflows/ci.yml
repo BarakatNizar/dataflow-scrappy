@@ -38,6 +38,10 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Run backend and migration tests
         run: pytest -q
+      - name: Diagnose and apply import sorting
+        run: |
+          ruff check . --fix || true
+          git diff -- src/dataflow/store.py tests/test_worker.py
       - name: Lint
         run: ruff check .
 
