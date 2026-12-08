@@ -3,31 +3,52 @@ import socket
 import pytest
 from fastapi import HTTPException
 
-from dataflow.config import Settings
-from dataflow.security import validate_source_url
+from dataflow.security import (
+    ensure_public_resolution,
+    normalize_hostname,
+    validate_source_url,
+)
 
 
-def test_rejects_non_https_url() -> None:
-    settings = Settings(allowed_hosts=["example.com"])
+def resolved_to(ip: str):
+    def fake_getaddrinfo(host: str, port: int, type: int):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    return fake_getaddrinfo
+
+
+def test_rejects_non_https_urls(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", resolved_to("93.184.216.34"))
     with pytest.raises(HTTPException) as error:
-        validate_source_url("http://example.com/data", settings)
+        validate_source_url("http://example.com", "example.com")
     assert error.value.status_code == 400
 
 
-def test_rejects_host_not_in_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = Settings(allowed_hosts=["allowed.example"])
+def test_requires_exact_allowlisted_hostname(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", resolved_to("93.184.216.34"))
     with pytest.raises(HTTPException) as error:
-        validate_source_url("https://other.example/data", settings)
+        validate_source_url("https://sub.example.com", "example.com")
     assert error.value.status_code == 403
 
 
-def test_rejects_private_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = Settings(allowed_hosts=["example.com"])
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
-    )
+def test_rejects_private_dns_resolution(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", resolved_to("127.0.0.1"))
     with pytest.raises(HTTPException) as error:
-        validate_source_url("https://example.com/data", settings)
+        ensure_public_resolution("example.com")
     assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    ["localhost", "127.0.0.1", "example.com/path", "-bad.example"],
+)
+def test_hostname_validation_rejects_invalid_values(hostname):
+    with pytest.raises(ValueError):
+        normalize_hostname(hostname)
+
+
+def test_rejects_nonstandard_https_port(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", resolved_to("93.184.216.34"))
+    with pytest.raises(HTTPException) as error:
+        validate_source_url("https://example.com:8443/data", "example.com")
+    assert error.value.status_code == 400

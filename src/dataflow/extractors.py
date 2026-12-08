@@ -1,5 +1,4 @@
 import json
-from datetime import UTC, datetime
 
 import httpx
 from bs4 import BeautifulSoup
@@ -7,14 +6,9 @@ from fastapi import HTTPException, status
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from dataflow.config import Settings
-from dataflow.schemas import ExtractionResult
 
 
-def _extract_response(
-    response: httpx.Response,
-    source_url: str,
-    settings: Settings,
-) -> ExtractionResult:
+def _extract_response(response: httpx.Response) -> dict:
     if response.status_code >= 400:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -24,11 +18,8 @@ def _extract_response(
     body = response.content
     content_type = response.headers.get("content-type", "").split(";", maxsplit=1)[0].lower()
     common = {
-        "source_url": source_url,
         "content_type": content_type or "application/octet-stream",
-        "status_code": response.status_code,
-        "extracted_at": datetime.now(UTC).isoformat(),
-        "metadata": {"final_url": str(response.url)},
+        "upstream_status": response.status_code,
     }
 
     if "application/json" in content_type or content_type.endswith("+json"):
@@ -39,7 +30,7 @@ def _extract_response(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="The upstream response declared JSON but contained invalid JSON.",
             ) from exc
-        return ExtractionResult(**common, data=payload)
+        return {**common, "data": payload}
 
     if "text/html" in content_type:
         soup = BeautifulSoup(body, "html.parser")
@@ -47,7 +38,7 @@ def _extract_response(
             element.decompose()
         title = soup.title.get_text(" ", strip=True) if soup.title else None
         text = " ".join(soup.stripped_strings)
-        return ExtractionResult(**common, title=title, text=text)
+        return {**common, "title": title, "text": text}
 
     raise HTTPException(
         status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -69,7 +60,9 @@ async def _fetch(url: str, settings: Settings) -> httpx.Response:
         timeout=timeout,
         limits=limits,
         follow_redirects=False,
-        headers={"User-Agent": "DataFlow/0.1 (+https://github.com/BarakatNizar/dataflow-scrappy)"},
+        headers={
+            "User-Agent": "DataFlow/1.0 (+https://github.com/BarakatNizar/dataflow-scrappy)"
+        },
     ) as client:
         async with client.stream("GET", url) as upstream:
             body = bytearray()
@@ -90,7 +83,7 @@ async def _fetch(url: str, settings: Settings) -> httpx.Response:
             )
 
 
-async def extract_url(url: str, settings: Settings) -> ExtractionResult:
+async def extract_url(url: str, settings: Settings) -> dict:
     try:
         response = await _fetch(url, settings)
     except httpx.TimeoutException as exc:
@@ -110,4 +103,4 @@ async def extract_url(url: str, settings: Settings) -> ExtractionResult:
             detail="Redirect responses are not followed.",
         )
 
-    return _extract_response(response, url, settings)
+    return _extract_response(response)

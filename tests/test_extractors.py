@@ -1,39 +1,45 @@
 import httpx
 import pytest
+from fastapi import HTTPException
 
-from dataflow.config import Settings
 from dataflow.extractors import _extract_response
 
 
-def make_response(body: bytes, content_type: str) -> httpx.Response:
-    request = httpx.Request("GET", "https://example.com")
-    return httpx.Response(
+def test_extracts_json_response():
+    response = httpx.Response(
         200,
-        headers={"content-type": content_type},
-        content=body,
-        request=request,
+        headers={"content-type": "application/json"},
+        json={"items": [1, 2, 3]},
     )
+    extracted = _extract_response(response)
+    assert extracted["data"] == {"items": [1, 2, 3]}
+    assert extracted["upstream_status"] == 200
 
 
-def test_extracts_json_payload() -> None:
-    result = _extract_response(
-        make_response(b'{"items":[1,2]}', "application/json"),
-        "https://example.com/data",
-        Settings(),
+def test_extracts_html_text_and_title():
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/html"},
+        text="<html><title>Catalog</title><script>hidden()</script><p>Useful data</p></html>",
     )
-    assert result.data == {"items": [1, 2]}
-    assert result.title is None
+    extracted = _extract_response(response)
+    assert extracted["title"] == "Catalog"
+    assert extracted["text"] == "Catalog Useful data"
 
 
-def test_extracts_html_title_and_text() -> None:
-    result = _extract_response(
-        make_response(
-            b"<html><head><title>Example</title></head><body><p>Hello</p><script>bad()</script></body></html>",
-            "text/html",
-        ),
-        "https://example.com",
-        Settings(),
+def test_rejects_unsupported_content_type():
+    response = httpx.Response(200, headers={"content-type": "image/png"}, content=b"")
+    with pytest.raises(HTTPException) as error:
+        _extract_response(response)
+    assert error.value.status_code == 415
+
+
+def test_rejects_invalid_upstream_json():
+    response = httpx.Response(
+        200,
+        headers={"content-type": "application/json"},
+        content=b"{invalid",
     )
-    assert result.title == "Example"
-    assert "Hello" in (result.text or "")
-    assert "bad()" not in (result.text or "")
+    with pytest.raises(HTTPException) as error:
+        _extract_response(response)
+    assert error.value.status_code == 422

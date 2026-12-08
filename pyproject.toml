@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dataflow-scrappy"
-version = "0.1.0"
-description = "A resilient, allowlist-based data collection API"
+version = "1.0.0"
+description = "A secure, dashboard-driven data collection workspace"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
