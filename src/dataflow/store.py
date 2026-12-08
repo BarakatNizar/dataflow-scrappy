@@ -991,6 +991,7 @@ def delete_run(settings: Settings, workspace_id: str, run_id: str) -> bool:
         )
         if outbox_event is not None:
             session.delete(outbox_event)
+            session.flush()
         session.delete(run)
         return True
 
