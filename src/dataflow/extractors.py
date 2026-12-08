@@ -23,12 +23,6 @@ def _extract_response(
         raise UpstreamResponseError(f"Upstream returned HTTP {response.status_code}.")
 
     body = response.content
-    if len(body) > settings.max_response_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="The upstream response exceeded the configured size limit.",
-        )
-
     content_type = response.headers.get("content-type", "").split(";", maxsplit=1)[0].lower()
     common = {
         "source_url": source_url,
@@ -68,10 +62,7 @@ def _extract_response(
     wait=wait_exponential(multiplier=0.2, min=0.2, max=1.0),
     reraise=True,
 )
-async def _fetch(
-    url: str,
-    settings: Settings,
-) -> httpx.Response:
+async def _fetch(url: str, settings: Settings) -> httpx.Response:
     timeout = httpx.Timeout(settings.request_timeout_seconds)
     limits = httpx.Limits(max_connections=5, max_keepalive_connections=2)
 
@@ -81,8 +72,23 @@ async def _fetch(
         follow_redirects=False,
         headers={"User-Agent": "DataFlow/0.1 (+https://github.com/BarakatNizar/dataflow-scrappy)"},
     ) as client:
-        response = await client.get(url)
-        return response
+        async with client.stream("GET", url) as upstream:
+            body = bytearray()
+            if upstream.status_code < 300:
+                async for chunk in upstream.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > settings.max_response_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="The upstream response exceeded the configured size limit.",
+                        )
+
+            return httpx.Response(
+                status_code=upstream.status_code,
+                headers=upstream.headers,
+                content=bytes(body),
+                request=httpx.Request("GET", url),
+            )
 
 
 async def extract_url(url: str, settings: Settings) -> ExtractionResult:
