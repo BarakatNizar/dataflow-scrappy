@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     queue_redis_url: str = ""
     queue_encryption_key: str = ""
     queue_concurrency: int = Field(default=2, ge=1, le=32)
+    max_extractions_per_minute: int = Field(default=30, ge=1, le=1000)
 
     allowed_hosts: list[str] = Field(default_factory=list)
     trusted_origins: list[str] = Field(default_factory=list)

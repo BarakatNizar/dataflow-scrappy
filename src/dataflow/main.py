@@ -494,6 +494,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="Add and enable this hostname in Sources before extracting from it.",
             )
 
+        retry_after = await run_in_threadpool(
+            store.consume_extraction_quota,
+            app_settings,
+            identity["workspace_id"],
+            app_settings.max_extractions_per_minute,
+        )
+        if retry_after > 0:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="The workspace extraction request limit has been reached.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         queue = request.app.state.queue
         queued = queue.durable
         if queued:

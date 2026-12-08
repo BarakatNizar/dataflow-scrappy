@@ -11,6 +11,8 @@ from uuid import uuid4
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session as OrmSession
 
 from dataflow.config import Settings
@@ -26,6 +28,7 @@ from dataflow.models import (
     Source,
     User,
     Workspace,
+    WorkspaceExtractionWindow,
 )
 from dataflow.security import (
     DUMMY_PASSWORD_HASH,
@@ -702,6 +705,54 @@ def delete_source(settings: Settings, workspace_id: str, source_id: str) -> bool
     return update_source_enabled(settings, workspace_id, source_id, False)
 
 
+def consume_extraction_quota(
+    settings: Settings,
+    workspace_id: str,
+    limit_per_minute: int,
+) -> int:
+    """Consume one workspace extraction slot or return Retry-After seconds."""
+    now = utc_now()
+    now_text = timestamp(now)
+    database = get_database(settings)
+    insert = postgresql_insert if database.name == "postgresql" else sqlite_insert
+
+    with db_session(settings) as session:
+        # Atomic insert-if-absent handles first requests arriving concurrently
+        # on multiple API replicas. FOR UPDATE serializes updates to an existing
+        # workspace window on PostgreSQL; SQLite serializes the write transaction.
+        statement = (
+            insert(WorkspaceExtractionWindow)
+            .values(
+                workspace_id=workspace_id,
+                window_started_at=now_text,
+                request_count=0,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[WorkspaceExtractionWindow.workspace_id]
+            )
+        )
+        session.execute(statement)
+        window = session.scalar(
+            select(WorkspaceExtractionWindow)
+            .where(WorkspaceExtractionWindow.workspace_id == workspace_id)
+            .with_for_update()
+        )
+        if window is None:
+            return 60
+
+        elapsed = (now - parse_timestamp(window.window_started_at)).total_seconds()
+        if elapsed >= 60:
+            window.window_started_at = now_text
+            window.request_count = 1
+            return 0
+
+        if window.request_count >= limit_per_minute:
+            return max(1, int(60 - elapsed))
+
+        window.request_count += 1
+        return 0
+
+
 def create_run(
     settings: Settings,
     workspace_id: str,
@@ -1305,6 +1356,7 @@ def runtime_settings(settings: Settings) -> dict[str, Any]:
         "request_timeout_seconds": settings.request_timeout_seconds,
         "max_response_bytes": settings.max_response_bytes,
         "max_concurrent_extractions": settings.max_concurrent_extractions,
+        "max_extractions_per_minute": settings.max_extractions_per_minute,
         "session_ttl_hours": settings.session_ttl_hours,
         "secure_cookies": settings.secure_cookies,
         "api_version": "v2",

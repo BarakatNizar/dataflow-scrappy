@@ -15,6 +15,7 @@ Do not publish secrets, private URLs, customer data, or exploit details in a pub
 - Session tokens are random, stored as SHA-256 digests, and issued using HttpOnly, SameSite cookies.
 - API keys are high-entropy secrets; only their SHA-256 digests and prefixes are stored. Keys have explicit scopes, optional expiry, last-use tracking, and revocation.
 - Failed sign-ins are throttled by account and client IP, with lockout state persisted in the configured database.
+- Extraction requests are capped per workspace per minute using an atomic database-backed window shared across API replicas.
 - State-changing cookie-authenticated requests validate their Origin against the configured dashboard origins or same-host origin.
 - Production mode requires Secure cookies and explicit trusted dashboard origins.
 - Hostnames are normalized and allowlisted exactly. HTTPS on port 443 is enforced; URL credentials and redirects are rejected.

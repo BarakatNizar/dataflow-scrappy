@@ -124,6 +124,14 @@ class Session(Base):
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
+class WorkspaceExtractionWindow(Base):
+    __tablename__ = "workspace_extraction_windows"
+
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
+    window_started_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
 class LoginAttempt(Base):
     __tablename__ = "login_attempts"
 

@@ -129,6 +129,34 @@ def test_extraction_is_saved_and_readable_from_workspace_history(tmp_path, monke
         assert detail.json()["data"]["items"][0]["name"] == "Sample"
 
 
+def test_extraction_endpoint_enforces_workspace_quota(tmp_path, monkeypatch):
+    async def fake_collect(url, allowed_hostname, settings):
+        return {
+            "content_type": "application/json",
+            "upstream_status": 200,
+            "data": {"ok": True},
+        }
+
+    monkeypatch.setattr("dataflow.main.collect", fake_collect)
+    settings = make_settings(tmp_path, max_extractions_per_minute=1)
+
+    with make_client(settings) as client:
+        assert sign_in(client).status_code == 200
+        first = client.post(
+            "/api/v1/extractions",
+            json={"url": "https://example.com/catalog"},
+        )
+        assert first.status_code == 201
+
+        limited = client.post(
+            "/api/v1/extractions",
+            json={"url": "https://example.com/catalog"},
+        )
+        assert limited.status_code == 429
+        assert int(limited.headers["retry-after"]) >= 1
+        assert client.get("/api/v1/extractions").json()["total"] == 1
+
+
 def test_extraction_requires_an_enabled_source(tmp_path):
     with make_client(make_settings(tmp_path)) as client:
         sign_in(client)

@@ -70,3 +70,18 @@ def test_postgresql_provider_runs_migrations_and_workspace_operations():
     assert pending[0]["run_id"] == run["id"]
     assert store.mark_outbox_published(settings, pending[0]["id"], "postgres-task-1")
     assert store.count_pending_outbox(settings) == 0
+
+    # The workspace quota is shared across concurrent PostgreSQL API replicas.
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        quota_results = list(
+            executor.map(
+                lambda _index: store.consume_extraction_quota(
+                    settings,
+                    workspace_id,
+                    4,
+                ),
+                range(20),
+            )
+        )
+    assert sum(result == 0 for result in quota_results) == 4
+    assert all(result >= 0 for result in quota_results)

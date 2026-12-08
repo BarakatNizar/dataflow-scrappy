@@ -16,6 +16,7 @@ It combines an asynchronous FastAPI service, a Next.js dashboard, a provider-dri
 - Multiple workspaces with isolated sources, runs, members, keys, and audit history.
 - Owner, administrator, and member roles.
 - Workspace member management.
+- Database-backed per-workspace extraction request limits, enforced across API replicas.
 - Scoped API key creation, one-time secret display, expiration, and revocation.
 - Audit events for authentication, sources, extractions, member changes, and API keys.
 - Runtime visibility for the selected database and queue providers.
@@ -264,6 +265,7 @@ The URL must use HTTPS on port 443 and its exact hostname must be registered and
 | DATAFLOW_REQUEST_TIMEOUT_SECONDS | 15 | Per-attempt request timeout |
 | DATAFLOW_MAX_RESPONSE_BYTES | 2000000 | Maximum decompressed response body size |
 | DATAFLOW_MAX_CONCURRENT_EXTRACTIONS | 4 | In-process extraction concurrency |
+| DATAFLOW_MAX_EXTRACTIONS_PER_MINUTE | 30 | Fixed-window extraction requests allowed per workspace per minute |
 | DATAFLOW_DASHBOARD_USERNAME | admin | Initial owner username |
 | DATAFLOW_DASHBOARD_PASSWORD | empty | Initial owner password; 24+ characters in production |
 | DATAFLOW_WORKSPACE_NAME | My workspace | Initial workspace name |
