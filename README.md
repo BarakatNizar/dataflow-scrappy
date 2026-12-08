@@ -1,6 +1,6 @@
 # DataFlow — Resilient Data Collection API
 
-DataFlow is a Python API for collecting structured information from explicitly allowlisted HTTP sources. It provides a small extraction pipeline with input validation, bounded network timeouts, retry handling, and normalized JSON/HTML results.
+DataFlow is a Python API for collecting structured information from explicitly allowlisted HTTP sources. It provides a small extraction pipeline with input validation, bounded network timeouts, streaming response-size enforcement, retry handling, and normalized JSON/HTML results.
 
 The initial version is intentionally a focused backend service, not a general-purpose crawler. Outbound requests are restricted to hosts configured by the operator.
 
@@ -9,8 +9,9 @@ The initial version is intentionally a focused backend service, not a general-pu
 - FastAPI application with versioned extraction endpoints.
 - JSON and HTML response handling.
 - Allowlisted source hosts configured through environment variables.
-- URL validation, redirect disabling, and bounded request timeouts.
-- Retry handling for transient network failures.
+- HTTPS-only URL validation, public-address resolution checks, and redirect disabling.
+- Bounded request timeouts and retry handling for transient network failures.
+- Streaming response-size enforcement.
 - Normalized extraction response with source metadata.
 - Automated tests for URL policy and extraction behavior.
 
@@ -51,10 +52,10 @@ pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Set `DATAFLOW_ALLOWED_HOSTS` to a comma-separated list of source hostnames you control or are authorized to collect from. For example:
+Configure `DATAFLOW_ALLOWED_HOSTS` as a JSON array containing only source hostnames you control or are authorized to collect from:
 
 ```env
-DATAFLOW_ALLOWED_HOSTS=example.com,api.example.com
+DATAFLOW_ALLOWED_HOSTS=["example.com","api.example.com"]
 DATAFLOW_REQUEST_TIMEOUT_SECONDS=15
 DATAFLOW_MAX_RESPONSE_BYTES=2000000
 ```
@@ -97,8 +98,9 @@ ruff format --check .
 
 - Only collect from sources you own or are authorized to access, and respect their terms and rate limits.
 - Host allowlisting is required. Do not expose this service as an unrestricted public URL-fetching proxy.
-- Redirects are disabled to reduce redirect-based access to unintended hosts.
-- The initial implementation is a learning/portfolio baseline, not a production-hardened crawler. DNS rebinding, distributed rate limiting, persistent job execution, and source-specific policies require further hardening before public deployment.
+- Redirects are disabled, and the initial DNS resolution is checked for non-public addresses. The HTTP client performs its own connection resolution, so this is not a complete defense against DNS rebinding or time-of-check/time-of-use issues.
+- The response body is streamed and capped, but production deployments should additionally enforce egress firewall rules and network-level destination restrictions.
+- The initial implementation is a learning/portfolio baseline, not a production-hardened crawler. Persistent job execution, source-specific policies, distributed rate limiting, and operational observability remain future work.
 - No secrets should be committed to the repository.
 
 ## Roadmap
