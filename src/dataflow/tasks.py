@@ -99,17 +99,23 @@ def execute_extraction(
     except Exception as exc:
         logger.exception("Background extraction %s failed", run_id)
         duration_ms = round((time.perf_counter() - started) * 1000)
+        safe_error = (
+            str(exc.detail)
+            if isinstance(getattr(exc, "detail", None), str)
+            else (
+                str(exc)
+                if isinstance(exc, RuntimeError)
+                and str(exc).startswith("The source was disabled or removed")
+                else "The background extraction failed."
+            )
+        )
         store.finish_run(
             settings,
             run_id,
             workspace_id,
             status="failed",
             duration_ms=duration_ms,
-            error=(
-                str(exc.detail)
-                if hasattr(exc, "detail")
-                else "The background extraction failed."
-            ),
+            error=safe_error,
         )
         store.record_audit(
             settings,
