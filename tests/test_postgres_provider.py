@@ -46,3 +46,18 @@ def test_postgresql_provider_runs_migrations_and_workspace_operations():
     # Both the bootstrap workspace and newly created workspace are independently scoped.
     assert store.list_sources(settings, workspace_id) == []
     assert store.list_sources(settings, workspace["id"]) == []
+
+    source = store.create_source(settings, workspace_id, "Example", "example.com")
+    run = store.create_queued_run(
+        settings,
+        workspace_id,
+        source["id"],
+        "https://example.com/catalog",
+        identity["user_id"],
+        "encrypted-test-payload",
+    )
+    pending = store.claim_outbox_events(settings, batch_size=10, lease_seconds=60)
+    assert len(pending) == 1
+    assert pending[0]["run_id"] == run["id"]
+    assert store.mark_outbox_published(settings, pending[0]["id"], "postgres-task-1")
+    assert store.count_pending_outbox(settings) == 0

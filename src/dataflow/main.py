@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 import urllib.parse
@@ -12,7 +13,8 @@ from starlette.concurrency import run_in_threadpool
 
 from dataflow import store
 from dataflow.config import Settings, get_settings
-from dataflow.queueing import create_queue
+from dataflow.outbox import run_outbox_dispatcher
+from dataflow.queueing import create_queue, encrypt_queue_payload
 from dataflow.schemas import (
     ApiKeyCreate,
     ExtractionRequest,
@@ -55,7 +57,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.extraction_semaphore = asyncio.Semaphore(
             app_settings.max_concurrent_extractions
         )
-        yield
+        app.state.outbox_dispatcher_task = None
+        if app.state.queue.durable:
+            app.state.outbox_dispatcher_task = asyncio.create_task(
+                run_outbox_dispatcher(app_settings, app.state.queue)
+            )
+        try:
+            yield
+        finally:
+            if app.state.outbox_dispatcher_task is not None:
+                app.state.outbox_dispatcher_task.cancel()
+                try:
+                    await app.state.outbox_dispatcher_task
+                except asyncio.CancelledError:
+                    pass
 
     application = FastAPI(
         title="DataFlow API",
@@ -482,15 +497,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         queue = request.app.state.queue
         queued = queue.durable
-        run = await run_in_threadpool(
-            store.create_run,
-            app_settings,
-            identity["workspace_id"],
-            source["id"],
-            sanitize_url(source_url),
-            identity.get("user_id"),
-            status="queued" if queued else "running",
-        )
+        if queued:
+            encrypted_payload = encrypt_queue_payload(
+                app_settings,
+                json.dumps(
+                    {"source_url": source_url, "hostname": hostname},
+                    separators=(",", ":"),
+                ),
+            )
+            run = await run_in_threadpool(
+                store.create_queued_run,
+                app_settings,
+                identity["workspace_id"],
+                source["id"],
+                sanitize_url(source_url),
+                identity.get("user_id"),
+                encrypted_payload,
+            )
+        else:
+            run = await run_in_threadpool(
+                store.create_run,
+                app_settings,
+                identity["workspace_id"],
+                source["id"],
+                sanitize_url(source_url),
+                identity.get("user_id"),
+                status="running",
+            )
+
         await audit(
             identity,
             "extraction.queued" if queued else "extraction.started",
@@ -500,39 +534,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
         if queued:
-            try:
-                task_id = await run_in_threadpool(
-                    queue.enqueue,
-                    run_id=run["id"],
-                    workspace_id=identity["workspace_id"],
-                    source_url=source_url,
-                    hostname=hostname,
-                )
-                await run_in_threadpool(
-                    store.set_run_task_id,
-                    app_settings,
-                    run["id"],
-                    identity["workspace_id"],
-                    task_id,
-                )
-            except Exception as exc:
-                logger.exception("Queue dispatch failed for extraction %s", run["id"])
-                await run_in_threadpool(
-                    store.finish_run,
-                    app_settings,
-                    run["id"],
-                    identity["workspace_id"],
-                    status="failed",
-                    duration_ms=0,
-                    error="The background queue is unavailable. The extraction was not dispatched.",
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=(
-                        "The background queue is unavailable. Check the queue "
-                        "service and retry."
-                    ),
-                ) from exc
             response.status_code = status.HTTP_202_ACCEPTED
             return await run_in_threadpool(
                 store.get_run,

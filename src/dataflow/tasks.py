@@ -1,11 +1,14 @@
 import asyncio
+import json
 import logging
 import time
 
 from celery import Celery
+from celery.signals import worker_process_init
 
 from dataflow import store
 from dataflow.config import get_settings
+from dataflow.queueing import decrypt_queue_payload
 from dataflow.service import collect
 
 logger = logging.getLogger("dataflow.worker")
@@ -29,18 +32,45 @@ celery_app.conf.update(
 )
 
 
-@celery_app.task(name="dataflow.execute_extraction", bind=True, acks_late=True)
+@worker_process_init.connect
+def verify_worker_database(**_kwargs) -> None:
+    # The API service applies Alembic migrations before it becomes healthy.
+    # Workers only verify the configured database; they never run migrations.
+    store.health_check(settings)
+
+
+@celery_app.task(
+    name="dataflow.execute_extraction",
+    bind=True,
+    acks_late=True,
+    max_retries=None,
+)
 def execute_extraction(
     self,
     run_id: str,
     workspace_id: str,
-    source_url: str,
-    hostname: str,
+    encrypted_payload: str,
 ) -> dict:
-    store.initialize(settings)
-    store.set_run_running(settings, run_id, workspace_id)
+    lease_seconds = max(int(settings.request_timeout_seconds * 5), 120)
+    claim_state = store.claim_run_for_worker(
+        settings,
+        run_id,
+        workspace_id,
+        lease_seconds=lease_seconds,
+    )
+    if claim_state == "active":
+        # A previous delivery may still be running, or its worker may have died
+        # and left a lease behind. Retry after the lease rather than acknowledging
+        # the only durable task message.
+        raise self.retry(countdown=lease_seconds)
+    if claim_state != "claimed":
+        return {"run_id": run_id, "status": claim_state}
+
     started = time.perf_counter()
     try:
+        payload = json.loads(decrypt_queue_payload(settings, encrypted_payload))
+        source_url = payload["source_url"]
+        hostname = payload["hostname"]
         result = asyncio.run(collect(source_url, hostname, settings))
         duration_ms = round((time.perf_counter() - started) * 1000)
         store.finish_run(

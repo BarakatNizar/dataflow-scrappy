@@ -31,7 +31,7 @@ Do not publish secrets, private URLs, customer data, or exploit details in a pub
 - A workspace administrator can create API keys. Treat them as credentials, rotate them if exposed, and grant only the required scopes.
 - PostgreSQL and Redis must remain on private networks. The API should only be exposed through the dashboard reverse proxy or a separately protected API gateway.
 - The current service does not provide MFA, email-based invitation flows, account recovery, or a full external identity-provider integration.
-- Queue dispatch uses Celery's late acknowledgement and a persistent Redis broker. Operators should monitor queue depth and worker availability and should drain queued jobs before changing queue providers.
+- Queue dispatch uses a transactional database outbox, lease-based retries, Celery late acknowledgement, and a persistent Redis broker. Source URLs are Fernet-encrypted in outbox records and queue payloads. Keep DATAFLOW_QUEUE_ENCRYPTION_KEY private, consistent across API and worker instances, and backed up; losing or changing it before draining pending work makes those payloads unreadable. Operators should monitor pending outbox events, queue depth, and worker availability.
 - Database provider changes require an explicit data copy. The dataflow migrate-db command refuses non-empty targets and leaves the source intact; always take a verified backup and pause writes before cutover.
 - Run a deployment-specific threat model, backup/restore test, and external security review before a public SaaS launch.
 
@@ -44,3 +44,4 @@ For internet-facing deployments:
 - DATAFLOW_TRUSTED_ORIGINS set to the exact HTTPS dashboard origin.
 - A unique dashboard bootstrap password of at least 24 characters.
 - Unique, randomly generated PostgreSQL and Redis passwords.
+- A separately generated Fernet queue encryption key, backed up securely and shared only by the API and worker services.

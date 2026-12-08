@@ -1,3 +1,4 @@
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from dataflow.config import Settings
@@ -13,6 +14,7 @@ def make_settings(tmp_path, **overrides):
         "allowed_hosts": ["example.com"],
         "dashboard_username": "operator",
         "dashboard_password": PASSWORD,
+        "queue_encryption_key": Fernet.generate_key().decode("ascii"),
         "secure_cookies": False,
         "trusted_origins": ["http://localhost:3000"],
     }

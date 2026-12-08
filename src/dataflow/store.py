@@ -20,6 +20,7 @@ from dataflow.models import (
     ExtractionRun,
     LoginAttempt,
     Membership,
+    OutboxEvent,
     Session,
     Source,
     User,
@@ -659,6 +660,159 @@ def create_run(
         return _run_summary(run)
 
 
+def create_queued_run(
+    settings: Settings,
+    workspace_id: str,
+    source_id: str,
+    source_url: str,
+    user_id: str | None,
+    payload_encrypted: str,
+) -> dict[str, Any]:
+    now = timestamp()
+    run = ExtractionRun(
+        id=str(uuid4()),
+        workspace_id=workspace_id,
+        source_id=source_id,
+        user_id=user_id,
+        source_url=source_url,
+        status="queued",
+        created_at=now,
+    )
+    event = OutboxEvent(
+        id=str(uuid4()),
+        workspace_id=workspace_id,
+        run_id=run.id,
+        event_type="extraction.dispatch",
+        payload_encrypted=payload_encrypted,
+        created_at=now,
+        available_at=now,
+        attempts=0,
+    )
+    with db_session(settings) as session:
+        session.add(run)
+        session.flush()
+        session.add(event)
+        session.flush()
+        return _run_summary(run)
+
+
+def claim_run_for_worker(
+    settings: Settings,
+    run_id: str,
+    workspace_id: str,
+    *,
+    lease_seconds: int,
+) -> bool:
+    now = utc_now()
+    with db_session(settings) as session:
+        run = session.scalar(
+            select(ExtractionRun).where(
+                ExtractionRun.id == run_id,
+                ExtractionRun.workspace_id == workspace_id,
+            )
+        )
+        if run is None:
+            return "missing"
+        if run.status in {"succeeded", "failed"}:
+            return "complete"
+
+        if run.status == "running" and run.started_at is not None:
+            elapsed = (now - parse_timestamp(run.started_at)).total_seconds()
+            if elapsed < lease_seconds:
+                return "active"
+
+        run.status = "running"
+        run.started_at = timestamp(now)
+        return "claimed"
+
+
+def claim_outbox_events(
+    settings: Settings,
+    *,
+    batch_size: int = 20,
+    lease_seconds: int = 60,
+) -> list[dict[str, Any]]:
+    now = utc_now()
+    now_text = timestamp(now)
+    lease_until = timestamp(now + timedelta(seconds=lease_seconds))
+    with db_session(settings) as session:
+        events = session.scalars(
+            select(OutboxEvent)
+            .where(
+                OutboxEvent.published_at.is_(None),
+                OutboxEvent.available_at <= now_text,
+                or_(
+                    OutboxEvent.lease_until.is_(None),
+                    OutboxEvent.lease_until <= now_text,
+                ),
+            )
+            .order_by(OutboxEvent.created_at)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        claimed = []
+        for event in events:
+            event.lease_until = lease_until
+            event.attempts += 1
+            claimed.append(
+                {
+                    "id": event.id,
+                    "run_id": event.run_id,
+                    "workspace_id": event.workspace_id,
+                    "payload_encrypted": event.payload_encrypted,
+                }
+            )
+        return claimed
+
+
+def mark_outbox_published(
+    settings: Settings,
+    event_id: str,
+    queue_task_id: str,
+) -> bool:
+    with db_session(settings) as session:
+        event = session.get(OutboxEvent, event_id)
+        if event is None:
+            return False
+        event.published_at = timestamp()
+        event.queue_task_id = queue_task_id
+        event.lease_until = None
+        event.last_error = None
+        run = session.get(ExtractionRun, event.run_id)
+        if run is not None:
+            run.queue_task_id = queue_task_id
+        return True
+
+
+def retry_outbox_event(
+    settings: Settings,
+    event_id: str,
+    error_type: str,
+) -> bool:
+    with db_session(settings) as session:
+        event = session.get(OutboxEvent, event_id)
+        if event is None or event.published_at is not None:
+            return False
+        delay = min(2 ** min(event.attempts, 8), 300)
+        event.available_at = timestamp(utc_now() + timedelta(seconds=delay))
+        event.lease_until = None
+        event.last_error = error_type[:120]
+        return True
+
+
+def count_pending_outbox(settings: Settings) -> int:
+    with db_session(settings) as session:
+        return int(
+            session.scalar(
+                select(func.count()).select_from(OutboxEvent).where(
+                    OutboxEvent.published_at.is_(None)
+                )
+            )
+            or 0
+        )
+
+
 def set_run_running(settings: Settings, run_id: str, workspace_id: str) -> bool:
     with db_session(settings) as session:
         run = session.scalar(
@@ -670,6 +824,7 @@ def set_run_running(settings: Settings, run_id: str, workspace_id: str) -> bool:
         if run is None:
             return False
         run.status = "running"
+        run.started_at = timestamp()
         return True
 
 
@@ -711,6 +866,8 @@ def finish_run(
         if run is None:
             return
         run.status = status
+        if run.started_at is None:
+            run.started_at = run.created_at
         run.content_type = payload.get("content_type")
         run.upstream_status = payload.get("upstream_status")
         run.title = payload.get("title")
@@ -1065,6 +1222,8 @@ def runtime_settings(settings: Settings) -> dict[str, Any]:
         "database_url_configured": bool(settings.database_url),
         "queue_backend": settings.queue_backend,
         "queue_broker_configured": bool(settings.queue_redis_url),
+        "queue_encryption_key_configured": bool(settings.queue_encryption_key),
+        "pending_queue_dispatches": count_pending_outbox(settings),
         "request_timeout_seconds": settings.request_timeout_seconds,
         "max_response_bytes": settings.max_response_bytes,
         "max_concurrent_extractions": settings.max_concurrent_extractions,

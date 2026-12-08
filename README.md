@@ -68,6 +68,7 @@ The provider choices are independent: SQLite can use the Celery queue, and Postg
     │   ├── extractors.py
     │   ├── service.py
     │   ├── queueing.py
+    │   ├── outbox.py
     │   ├── tasks.py
     │   └── store.py
     ├── migrations/
@@ -110,7 +111,11 @@ The PostgreSQL service uses a persistent named volume. The API migrates the sche
 
 ### SQLite with Celery and Redis
 
-Set a strong random REDIS_PASSWORD in .env, then run:
+Set a strong random REDIS_PASSWORD and a Fernet encryption key in .env. Generate the key with:
+
+    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+Store it as DATAFLOW_QUEUE_ENCRYPTION_KEY. Keep the same key available to the API and worker, back it up securely, and do not rotate it while encrypted outbox events or queued tasks remain. Then run:
 
     docker compose -f docker-compose.yml -f docker-compose.queue.yml --profile queued up --build -d
 
@@ -118,7 +123,7 @@ The API records a queued run. A separate Celery worker processes it, and the das
 
 ### PostgreSQL with Celery and Redis
 
-Set both POSTGRES_PASSWORD and REDIS_PASSWORD, then run:
+Set POSTGRES_PASSWORD, REDIS_PASSWORD, and DATAFLOW_QUEUE_ENCRYPTION_KEY, then run:
 
     docker compose \
       -f docker-compose.yml \
@@ -135,6 +140,7 @@ The provider settings are also usable for direct deployments:
     DATAFLOW_DATABASE_URL=postgresql+psycopg://user:password@db-host:5432/dataflow
     DATAFLOW_QUEUE_BACKEND=celery
     DATAFLOW_QUEUE_REDIS_URL=redis://:password@redis-host:6379/0
+    DATAFLOW_QUEUE_ENCRYPTION_KEY=<Fernet-generated-key>
 
 Supported database URL forms:
 
@@ -146,7 +152,7 @@ postgres:// and postgresql:// URLs are normalized to the psycopg 3 SQLAlchemy dr
 Supported queue backends:
 
 - inline: execute the extraction during the API request.
-- celery: persist the run as queued and dispatch to the Redis-backed Celery worker.
+- celery: persist a queued run and encrypted outbox event in one database transaction, then dispatch to the Redis-backed Celery worker.
 
 ## Data migration when changing database providers
 
@@ -251,6 +257,7 @@ The URL must use HTTPS on port 443 and its exact hostname must be registered and
 | DATAFLOW_DATABASE_MAX_OVERFLOW | 20 | PostgreSQL pool overflow |
 | DATAFLOW_QUEUE_BACKEND | inline | inline or celery |
 | DATAFLOW_QUEUE_REDIS_URL | empty | Redis broker/result backend for Celery |
+| DATAFLOW_QUEUE_ENCRYPTION_KEY | empty | Fernet key used to encrypt source URLs in outbox and broker payloads; required by Celery |
 | DATAFLOW_QUEUE_CONCURRENCY | 2 | Celery worker concurrency in Compose |
 | DATAFLOW_ALLOWED_HOSTS | [] | JSON array of initial hostnames seeded into the first workspace |
 | DATAFLOW_TRUSTED_ORIGINS | [] | JSON array of exact dashboard origins allowed for state-changing requests |
@@ -270,7 +277,7 @@ Never commit .env files, passwords, database URLs, API keys, or database files.
 
 ## Database migrations and persistence
 
-Alembic manages schema revisions. The API applies pending migrations at startup, and the container entrypoint applies them before the service starts. Back up the database before deploying schema changes.
+Alembic manages schema revisions, including the transactional outbox and worker leases. The API applies pending migrations during startup; Celery workers only verify database readiness and never run schema migrations. Back up the database before deploying schema changes.
 
 SQLite uses WAL mode, foreign-key enforcement, a busy timeout, and one API worker. Do not mount one SQLite file across multiple hosts or run multiple API workers against the same file.
 
@@ -316,6 +323,8 @@ GitHub Actions runs backend tests on SQLite and PostgreSQL, dashboard type check
 - Monitor API errors, queue depth, worker health, database capacity, and storage growth.
 - Apply dependency and base-image updates regularly.
 - Collect only from sources you own or are authorized to access, respecting source terms and rate limits.
+
+The Celery publisher uses a transactional database outbox with retry leases. Worker claims are idempotent and recover stale running jobs after a worker process is lost. Outbox payloads are Fernet-encrypted at rest in the database and in transit through Redis; preserve the encryption key securely and drain queued messages before rotating it.
 
 The repository provides a production-oriented deployment baseline. A public SaaS launch still requires operational choices such as a managed email provider for account recovery/invitations, external observability/alerting, documented incident response, and capacity/security review for the actual deployment environment.
 

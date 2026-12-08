@@ -19,6 +19,7 @@ type Overview = {
 type SettingsView = {
   environment: string; database: string; database_url_configured: boolean;
   queue_backend: string; queue_broker_configured: boolean;
+  queue_encryption_key_configured: boolean; pending_queue_dispatches: number;
   request_timeout_seconds: number; max_response_bytes: number;
   max_concurrent_extractions: number; session_ttl_hours: number;
   secure_cookies: boolean; api_version: string;
@@ -413,7 +414,7 @@ export default function DashboardShell() {
           </section>
           <section className="settings-grid">
             <div className="surface-card setting-group"><p className="eyebrow">EXTRACTION LIMITS</p><SettingRow label="Request timeout" value={(settings?.request_timeout_seconds ?? "—") + " seconds"} /><SettingRow label="Maximum response" value={settings ? (settings.max_response_bytes / 1000000).toFixed(1) + " MB" : "—"} /><SettingRow label="Concurrent requests" value={settings?.max_concurrent_extractions ?? "—"} /></div>
-            <div className="surface-card setting-group"><p className="eyebrow">SECURITY & STORAGE</p><SettingRow label="Environment" value={settings?.environment ?? "—"} /><SettingRow label="Session lifetime" value={settings ? settings.session_ttl_hours + " hours" : "—"} /><SettingRow label="Secure cookies" value={settings ? (settings.secure_cookies ? "Enabled" : "Disabled") : "—"} /><SettingRow label="Database provider" value={settings?.database ?? "—"} /><SettingRow label="Queue provider" value={settings?.queue_backend ?? "—"} /><SettingRow label="Queue broker" value={settings ? (settings.queue_broker_configured ? "Configured" : "Not configured") : "—"} /></div>
+            <div className="surface-card setting-group"><p className="eyebrow">SECURITY & STORAGE</p><SettingRow label="Environment" value={settings?.environment ?? "—"} /><SettingRow label="Session lifetime" value={settings ? settings.session_ttl_hours + " hours" : "—"} /><SettingRow label="Secure cookies" value={settings ? (settings.secure_cookies ? "Enabled" : "Disabled") : "—"} /><SettingRow label="Database provider" value={settings?.database ?? "—"} /><SettingRow label="Queue provider" value={settings?.queue_backend ?? "—"} /><SettingRow label="Queue broker" value={settings ? (settings.queue_broker_configured ? "Configured" : "Not configured") : "—"} /><SettingRow label="Queue encryption" value={settings ? (settings.queue_backend === "celery" ? (settings.queue_encryption_key_configured ? "Configured" : "Missing key") : "Not required") : "—"} /><SettingRow label="Pending dispatches" value={settings?.pending_queue_dispatches ?? 0} /></div>
           </section>
           {userRole === "owner" || userRole === "admin" ? <section className="surface-card api-reference">
             <p className="eyebrow">API CREDENTIALS</p><h3>Scoped API keys</h3>

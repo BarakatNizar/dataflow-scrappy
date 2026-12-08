@@ -21,6 +21,7 @@ class Settings(BaseSettings):
 
     queue_backend: Literal["inline", "celery"] = "inline"
     queue_redis_url: str = ""
+    queue_encryption_key: str = ""
     queue_concurrency: int = Field(default=2, ge=1, le=32)
 
     allowed_hosts: list[str] = Field(default_factory=list)

@@ -81,6 +81,35 @@ class ExtractionRun(Base):
     finished_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     queue_task_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    started_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class OutboxEvent(Base):
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        UniqueConstraint("run_id", name="uq_outbox_run"),
+        Index(
+            "ix_outbox_pending",
+            "published_at",
+            "available_at",
+            "lease_until",
+            "created_at",
+        ),
+        Index("ix_outbox_workspace", "workspace_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
+    run_id: Mapped[str] = mapped_column(ForeignKey("extraction_runs.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    payload_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    available_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    lease_until: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    published_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    queue_task_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Session(Base):
