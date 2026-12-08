@@ -277,7 +277,7 @@ Never commit .env files, passwords, database URLs, API keys, or database files.
 
 ## Database migrations and persistence
 
-Alembic manages schema revisions, including the transactional outbox and worker leases. The API applies pending migrations during startup; Celery workers only verify database readiness and never run schema migrations. Back up the database before deploying schema changes.
+Alembic manages schema revisions, including the transactional outbox and worker leases. The API applies pending migrations during startup; PostgreSQL advisory locks serialize migrations and first-workspace bootstrap across replicas. Celery workers only verify database readiness and never run schema migrations. Back up the database before deploying schema changes.
 
 SQLite uses WAL mode, foreign-key enforcement, a busy timeout, and one API worker. Do not mount one SQLite file across multiple hosts or run multiple API workers against the same file.
 

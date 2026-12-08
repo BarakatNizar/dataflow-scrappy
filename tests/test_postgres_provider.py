@@ -1,4 +1,5 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
@@ -25,7 +26,15 @@ def test_postgresql_provider_runs_migrations_and_workspace_operations():
     provider = get_database(settings)
     assert provider.name == "postgresql"
     provider.check()
-    store.initialize(settings)
+
+    # Simulate multiple API replicas starting together against a fresh schema.
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(store.initialize, settings),
+            executor.submit(store.initialize, settings),
+        ]
+        for future in futures:
+            future.result()
 
     identity = store.authenticate_password(
         settings,

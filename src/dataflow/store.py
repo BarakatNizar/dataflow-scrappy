@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.orm import Session as OrmSession
 
 from dataflow.config import Settings
@@ -40,8 +40,17 @@ from dataflow.security import (
 
 
 @contextmanager
-def db_session(settings: Settings) -> Iterator[OrmSession]:
-    session: OrmSession = get_database(settings).session_factory()
+def db_session(
+    settings: Settings,
+    *,
+    bind=None,
+) -> Iterator[OrmSession]:
+    database = get_database(settings)
+    session: OrmSession = (
+        database.session_factory(bind=bind)
+        if bind is not None
+        else database.session_factory()
+    )
     try:
         yield session
         session.commit()
@@ -88,11 +97,10 @@ def _run_schema_migrations(settings: Settings) -> None:
     command.upgrade(config, "head")
 
 
-def initialize(settings: Settings) -> None:
-    _run_schema_migrations(settings)
+def _initialize_workspace(settings: Settings, bind=None) -> None:
     now = timestamp()
 
-    with db_session(settings) as session:
+    with db_session(settings, bind=bind) as session:
         workspace = session.scalar(
             select(Workspace).order_by(Workspace.created_at).limit(1)
         )
@@ -173,6 +181,37 @@ def initialize(settings: Settings) -> None:
                         created_at=now,
                     )
                 )
+
+
+def initialize(settings: Settings) -> None:
+    _run_schema_migrations(settings)
+    database = get_database(settings)
+    if database.name != "postgresql":
+        _initialize_workspace(settings)
+        return
+
+    # Session-level advisory locking serializes first-workspace bootstrap across
+    # multiple API replicas. Reuse this connection for the bootstrap transaction
+    # so a pool size of one remains supported.
+    lock_id = 746_218_340_129
+    with database.engine.connect() as lock_connection:
+        lock_connection.execute(
+            text("SELECT pg_advisory_lock(:lock_id)"),
+            {"lock_id": lock_id},
+        )
+        lock_connection.commit()
+        try:
+            _initialize_workspace(settings, bind=lock_connection)
+        finally:
+            if lock_connection.in_transaction():
+                lock_connection.rollback()
+            lock_connection.execute(
+                text("SELECT pg_advisory_unlock(:lock_id)"),
+                {"lock_id": lock_id},
+            )
+            lock_connection.commit()
+
+
 
 def health_check(settings: Settings) -> None:
     get_database(settings).check()
