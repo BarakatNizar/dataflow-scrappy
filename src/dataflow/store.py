@@ -493,6 +493,8 @@ def update_member_role(
     workspace_id: str,
     membership_id: str,
     role: str,
+    *,
+    actor_role: str,
 ) -> bool:
     with db_session(settings) as session:
         membership = session.scalar(
@@ -503,6 +505,10 @@ def update_member_role(
         )
         if membership is None:
             return False
+        if actor_role != "owner" and (
+            membership.role == "owner" or role == "owner"
+        ):
+            raise PermissionError("Only a workspace owner can change owner memberships.")
         if membership.role == "owner" and role != "owner":
             owner_count = session.scalar(
                 select(func.count()).select_from(Membership).where(
@@ -519,6 +525,8 @@ def remove_member(
     settings: Settings,
     workspace_id: str,
     membership_id: str,
+    *,
+    actor_role: str,
 ) -> bool:
     with db_session(settings) as session:
         membership = session.scalar(
@@ -529,6 +537,8 @@ def remove_member(
         )
         if membership is None:
             return False
+        if membership.role == "owner" and actor_role != "owner":
+            raise PermissionError("Only a workspace owner can remove owner memberships.")
         if membership.role == "owner":
             owners = session.scalar(
                 select(func.count()).select_from(Membership).where(
@@ -960,6 +970,13 @@ def delete_run(settings: Settings, workspace_id: str, run_id: str) -> bool:
         )
         if run is None:
             return False
+        if run.status in {"queued", "running"}:
+            raise ValueError("Queued or running extractions cannot be deleted.")
+        outbox_event = session.scalar(
+            select(OutboxEvent).where(OutboxEvent.run_id == run_id)
+        )
+        if outbox_event is not None:
+            session.delete(outbox_event)
         session.delete(run)
         return True
 

@@ -178,12 +178,27 @@ def test_workspace_admin_can_manage_members_and_audit(tmp_path):
 
         members = client.get("/api/v1/members").json()
         assert {member["username"] for member in members} == {"operator", "jane"}
+        owner_membership_id = next(
+            member["membership_id"] for member in members if member["role"] == "owner"
+        )
 
         promoted = client.patch(
             f"/api/v1/members/{membership_id}",
             json={"role": "admin"},
         )
         assert promoted.status_code == 200
+
+        with make_client(make_settings(tmp_path)) as admin_client:
+            assert sign_in(admin_client, "jane", "another-long-password").status_code == 200
+            cannot_demote_owner = admin_client.patch(
+                f"/api/v1/members/{owner_membership_id}",
+                json={"role": "member"},
+            )
+            assert cannot_demote_owner.status_code == 403
+            cannot_remove_owner = admin_client.delete(
+                f"/api/v1/members/{owner_membership_id}"
+            )
+            assert cannot_remove_owner.status_code == 403
 
         events = client.get("/api/v1/audit").json()
         assert events["total"] >= 2
@@ -280,3 +295,5 @@ def test_queue_backend_returns_accepted_and_persists_queued_run(tmp_path, monkey
         assert response.status_code == 202
         assert response.json()["status"] == "queued"
         assert client.get("/api/v1/extractions").json()["items"][0]["status"] == "queued"
+        cannot_delete = client.delete("/api/v1/extractions/" + response.json()["id"])
+        assert cannot_delete.status_code == 409

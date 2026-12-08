@@ -644,12 +644,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.delete("/api/v1/extractions/{run_id}", tags=["Extractions"])
     async def remove_extraction(run_id: str, identity: Administrator) -> dict[str, bool]:
-        removed = await run_in_threadpool(
-            store.delete_run,
-            app_settings,
-            identity["workspace_id"],
-            run_id,
-        )
+        try:
+            removed = await run_in_threadpool(
+                store.delete_run,
+                app_settings,
+                identity["workspace_id"],
+                run_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not removed:
             raise HTTPException(status_code=404, detail="Extraction not found.")
         await audit(identity, "extraction.deleted", "extraction", run_id)
@@ -693,13 +696,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, bool]:
         if identity["role"] != "owner" and payload.role == "owner":
             raise HTTPException(403, "Only a workspace owner can assign the owner role.")
-        updated = await run_in_threadpool(
-            store.update_member_role,
-            app_settings,
-            identity["workspace_id"],
-            membership_id,
-            payload.role,
-        )
+        try:
+            updated = await run_in_threadpool(
+                store.update_member_role,
+                app_settings,
+                identity["workspace_id"],
+                membership_id,
+                payload.role,
+                actor_role=identity["role"],
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not updated:
             raise HTTPException(404, "Workspace member not found.")
         await audit(identity, "member.role_changed", "membership", membership_id)
@@ -713,7 +722,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app_settings,
                 identity["workspace_id"],
                 membership_id,
+                actor_role=identity["role"],
             )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         if not removed:

@@ -152,3 +152,21 @@ def test_worker_claim_is_idempotent_and_recovers_stale_leases(tmp_path):
         identity["workspace_id"],
         lease_seconds=120,
     ) == "complete"
+
+
+def test_terminal_run_deletion_removes_its_outbox_foreign_key_row(tmp_path):
+    settings, identity, run, _encrypted = create_run_and_event(tmp_path)
+    store.finish_run(
+        settings,
+        run["id"],
+        identity["workspace_id"],
+        status="succeeded",
+        duration_ms=10,
+        result={"content_type": "application/json", "data": {"ok": True}},
+    )
+
+    assert store.delete_run(settings, identity["workspace_id"], run["id"])
+    with store.db_session(settings) as session:
+        assert session.scalar(
+            select(OutboxEvent).where(OutboxEvent.run_id == run["id"])
+        ) is None
