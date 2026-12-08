@@ -1,13 +1,46 @@
+import hashlib
+import hmac
 import ipaddress
 import re
+import secrets
 import socket
 import urllib.parse
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
+from pwdlib import PasswordHash
 
+
+_PASSWORD_HASHER = PasswordHash.recommended()
 _HOST_PATTERN = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z"
 )
+SENSITIVE_QUERY_KEYS = {
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth",
+    "authorization",
+    "key",
+    "password",
+    "secret",
+    "session",
+    "sessionid",
+    "token",
+}
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def timestamp(value: datetime | None = None) -> str:
+    return (value or utc_now()).isoformat()
+
+
+def parse_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
 
 
 def normalize_hostname(hostname: str) -> str:
@@ -17,27 +50,32 @@ def normalize_hostname(hostname: str) -> str:
     except UnicodeError as exc:
         raise ValueError("The hostname is not valid.") from exc
     if not _HOST_PATTERN.fullmatch(host):
-        raise ValueError("Enter a valid public DNS hostname, such as example.com.")
+        raise ValueError("Enter a public DNS hostname, such as example.com.")
     return host
 
 
-def ensure_public_resolution(hostname: str, port: int = 443) -> None:
+def resolve_public_addresses(hostname: str) -> list[str]:
     try:
-        addresses = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        records = socket.getaddrinfo(
+            hostname,
+            443,
+            family=socket.AF_UNSPEC,
+            type=socket.SOCK_STREAM,
+        )
     except socket.gaierror as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The source host could not be resolved.",
         ) from exc
 
-    resolved = {item[4][0] for item in addresses}
-    if not resolved:
+    addresses = sorted({record[4][0].split("%", maxsplit=1)[0] for record in records})
+    if not addresses:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The source host did not resolve to an address.",
         )
 
-    for address in resolved:
+    for address in addresses:
         try:
             ip = ipaddress.ip_address(address)
         except ValueError as exc:
@@ -51,16 +89,20 @@ def ensure_public_resolution(hostname: str, port: int = 443) -> None:
                 detail="The source host resolves to a non-public address.",
             )
 
+    return addresses
 
-def validate_source_url(url: str, allowed_hostname: str) -> str:
+
+def validate_source_url(
+    url: str,
+    allowed_hostname: str,
+    resolved_addresses: list[str],
+) -> str:
     parsed = urllib.parse.urlsplit(url)
-
     if parsed.scheme != "https":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only HTTPS source URLs are supported.",
         )
-
     if not parsed.hostname or parsed.username or parsed.password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -81,18 +123,27 @@ def validate_source_url(url: str, allowed_hostname: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only the standard HTTPS port (443) is supported.",
         )
-
     if hostname != allowed_hostname:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="The source host is not allowlisted.",
         )
+    if not resolved_addresses:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The source host has no validated public addresses.",
+        )
 
-    ensure_public_resolution(hostname, 443)
+    for address in resolved_addresses:
+        if not ipaddress.ip_address(address).is_global:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="The source host resolves to a non-public address.",
+            )
     return hostname
 
 
-def validate_new_source(hostname: str) -> str:
+def validate_new_source(hostname: str) -> tuple[str, list[str]]:
     try:
         normalized = normalize_hostname(hostname)
     except ValueError as exc:
@@ -100,5 +151,51 @@ def validate_new_source(hostname: str) -> str:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    ensure_public_resolution(normalized, 443)
-    return normalized
+    addresses = resolve_public_addresses(normalized)
+    return normalized, addresses
+
+
+def sanitize_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    query_items = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    sanitized = [
+        (key, "[REDACTED]" if key.lower() in SENSITIVE_QUERY_KEYS else value)
+        for key, value in query_items
+    ]
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urllib.parse.urlencode(sanitized),
+            "",
+        )
+    )
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_session_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def hash_password(password: str) -> str:
+    return _PASSWORD_HASHER.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return _PASSWORD_HASHER.verify(password, password_hash)
+    except Exception:
+        return False
+
+
+def verify_admin_token(candidate: str, expected: str) -> bool:
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def login_identity_key(username: str, remote_ip: str | None) -> str:
+    identity = f"{username.strip().casefold()}|{remote_ip or 'unknown'}"
+    return hash_token(identity)

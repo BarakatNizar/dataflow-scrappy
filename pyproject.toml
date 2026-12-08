@@ -4,16 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dataflow-scrappy"
-version = "1.0.0"
-description = "A secure, dashboard-driven data collection workspace"
+version = "2.0.0"
+description = "A provider-driven, secure data collection workspace"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+  "aiohttp>=3.10,<4",
+  "alembic>=1.14,<2",
   "beautifulsoup4>=4.12,<5",
+  "celery[redis]>=5.4,<6",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
+  "psycopg[binary]>=3.2,<4",
   "pydantic-settings>=2.6,<3",
+  "pwdlib[argon2]>=0.3,<1",
+  "sqlalchemy>=2.0,<3",
   "tenacity>=9,<10",
+  "email-validator>=2.2,<3",
   "uvicorn[standard]>=0.32,<1",
 ]
 
