@@ -25,6 +25,18 @@ branch_labels = None
 depends_on = None
 
 outbox_metadata = MetaData()
+# Lightweight references resolve foreign keys within this migration's frozen
+# metadata. Revision 0001 creates the full referenced tables before this runs.
+Table(
+    "workspaces",
+    outbox_metadata,
+    Column("id", String(36), primary_key=True),
+)
+Table(
+    "extraction_runs",
+    outbox_metadata,
+    Column("id", String(36), primary_key=True),
+)
 outbox_events = Table(
     "outbox_events",
     outbox_metadata,

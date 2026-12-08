@@ -14,6 +14,13 @@ branch_labels = None
 depends_on = None
 
 quota_metadata = MetaData()
+# Revision 0001 creates the full workspace table; this minimal reference keeps
+# the quota migration's foreign key self-contained without importing ORM models.
+Table(
+    "workspaces",
+    quota_metadata,
+    Column("id", String(36), primary_key=True),
+)
 Table(
     "workspace_extraction_windows",
     quota_metadata,
