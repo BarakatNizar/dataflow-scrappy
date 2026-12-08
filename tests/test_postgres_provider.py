@@ -1,0 +1,48 @@
+import os
+from uuid import uuid4
+
+import pytest
+
+from dataflow import store
+from dataflow.config import Settings
+from dataflow.database import get_database
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DATAFLOW_TEST_POSTGRES_URL"),
+    reason="PostgreSQL integration service is not configured.",
+)
+def test_postgresql_provider_runs_migrations_and_workspace_operations():
+    database_url = os.environ["DATAFLOW_TEST_POSTGRES_URL"]
+    settings = Settings(
+        _env_file=None,
+        database_url=database_url,
+        dashboard_username="postgres-ci",
+        dashboard_password="a-very-long-ci-test-password",
+        workspace_name="PostgreSQL integration",
+    )
+
+    provider = get_database(settings)
+    assert provider.name == "postgresql"
+    provider.check()
+    store.initialize(settings)
+
+    identity = store.authenticate_password(
+        settings,
+        "postgres-ci",
+        "a-very-long-ci-test-password",
+        "127.0.0.1",
+    )
+    assert identity is not None
+    workspace_id = identity["workspace_id"]
+
+    workspace = store.create_workspace(
+        settings,
+        identity["user_id"],
+        "PostgreSQL provider workspace " + str(uuid4()),
+    )
+    assert workspace["id"] != workspace_id
+
+    # Both the bootstrap workspace and newly created workspace are independently scoped.
+    assert store.list_sources(settings, workspace_id) == []
+    assert store.list_sources(settings, workspace["id"]) == []

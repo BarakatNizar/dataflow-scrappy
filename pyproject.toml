@@ -24,6 +24,9 @@ dependencies = [
   "uvicorn[standard]>=0.32,<1",
 ]
 
+[project.scripts]
+dataflow = "dataflow.cli:main"
+
 [project.optional-dependencies]
 dev = [
   "httpx>=0.27,<1",

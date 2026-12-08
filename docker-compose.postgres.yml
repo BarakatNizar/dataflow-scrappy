@@ -24,8 +24,33 @@ services:
         condition: service_healthy
 
   worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
     environment:
       DATAFLOW_DATABASE_URL: postgresql+psycopg://dataflow:${POSTGRES_PASSWORD}@postgres:5432/dataflow
+      DATAFLOW_QUEUE_BACKEND: celery
+      DATAFLOW_QUEUE_REDIS_URL: redis://redis:6379/0
+      DATAFLOW_QUEUE_CONCURRENCY: ${DATAFLOW_QUEUE_CONCURRENCY:-2}
+    command:
+      - celery
+      - -A
+      - dataflow.tasks.celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=dataflow-extractions
+      - --concurrency=${DATAFLOW_QUEUE_CONCURRENCY:-2}
+    volumes:
+      - dataflow-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles: ["queued"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   dataflow-postgres:

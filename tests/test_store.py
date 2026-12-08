@@ -2,7 +2,7 @@ from dataflow import store
 from dataflow.config import Settings
 
 
-def test_sources_runs_sessions_and_overview_are_persisted(tmp_path):
+def test_workspace_sources_runs_sessions_keys_and_overview_are_persisted(tmp_path):
     settings = Settings(
         _env_file=None,
         database_path=str(tmp_path / "dataflow.sqlite3"),
@@ -12,14 +12,29 @@ def test_sources_runs_sessions_and_overview_are_persisted(tmp_path):
     )
     store.initialize(settings)
 
-    sources = store.list_sources(settings)
+    identity = store.authenticate_password(
+        settings,
+        "operator",
+        "a-very-long-test-password",
+        "127.0.0.1",
+    )
+    assert identity is not None
+    workspace_id = identity["workspace_id"]
+    sources = store.list_sources(settings, workspace_id)
     assert len(sources) == 1
-    assert sources[0]["hostname"] == "example.com"
 
-    run = store.create_run(settings, sources[0]["id"], "https://example.com/catalog")
+    run = store.create_run(
+        settings,
+        workspace_id,
+        sources[0]["id"],
+        "https://example.com/catalog",
+        identity["user_id"],
+        status="running",
+    )
     store.finish_run(
         settings,
         run["id"],
+        workspace_id,
         status="succeeded",
         duration_ms=125,
         result={
@@ -29,20 +44,35 @@ def test_sources_runs_sessions_and_overview_are_persisted(tmp_path):
         },
     )
 
-    saved = store.get_run(settings, run["id"])
+    saved = store.get_run(settings, workspace_id, run["id"])
     assert saved is not None
     assert saved["data"] == {"products": 3}
     assert saved["duration_ms"] == 125
 
-    stats = store.overview(settings)
+    stats = store.overview(settings, workspace_id)
     assert stats["total_runs"] == 1
     assert stats["successful_runs"] == 1
     assert stats["success_rate"] == 100.0
 
-    store.create_session(settings, "random-session-token", "operator")
-    assert store.get_session(settings, "random-session-token")["username"] == "operator"
-    store.delete_session(settings, "random-session-token")
-    assert store.get_session(settings, "random-session-token") is None
+    token = "random-session-token"
+    store.create_session(settings, token, identity["user_id"], workspace_id)
+    assert store.get_session(settings, token)["username"] == "operator"
+    store.delete_session(settings, token)
+    assert store.get_session(settings, token) is None
+
+    key = store.create_api_key(
+        settings,
+        workspace_id,
+        identity["user_id"],
+        "test key",
+        ["extractions:read"],
+        None,
+    )
+    authenticated_key = store.authenticate_api_key(settings, key["key"])
+    assert authenticated_key is not None
+    assert authenticated_key["scopes"] == ["extractions:read"]
+    assert store.revoke_api_key(settings, workspace_id, key["id"])
+    assert store.authenticate_api_key(settings, key["key"]) is None
 
 
 def test_repeated_initialization_is_idempotent(tmp_path):
@@ -50,7 +80,10 @@ def test_repeated_initialization_is_idempotent(tmp_path):
         _env_file=None,
         database_path=str(tmp_path / "dataflow.sqlite3"),
         allowed_hosts=["example.com", "api.example.com"],
+        dashboard_username="operator",
+        dashboard_password="a-very-long-test-password",
     )
     store.initialize(settings)
     store.initialize(settings)
-    assert len(store.list_sources(settings)) == 2
+    workspace = store.get_bootstrap_workspace(settings)
+    assert len(store.list_sources(settings, workspace["id"])) == 2

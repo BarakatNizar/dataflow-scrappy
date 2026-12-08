@@ -32,16 +32,21 @@ class PinnedResolver(aiohttp.abc.AbstractResolver):
         results: list[dict[str, Any]] = []
         for address in self.addresses:
             ip = ipaddress.ip_address(address)
+            address_family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+            if family not in (socket.AF_UNSPEC, address_family):
+                continue
             results.append(
                 {
                     "hostname": host,
                     "host": address,
                     "port": port,
-                    "family": socket.AF_INET6 if ip.version == 6 else socket.AF_INET,
+                    "family": address_family,
                     "proto": 0,
                     "flags": 0,
                 }
             )
+        if not results:
+            raise OSError("No validated address matches the requested address family.")
         return results
 
     async def close(self) -> None:
@@ -67,7 +72,7 @@ def _extract_response(response: httpx.Response) -> dict:
             payload = json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=422,
                 detail="The upstream response declared JSON but contained invalid JSON.",
             ) from exc
         return {**common, "data": payload}
@@ -135,7 +140,7 @@ async def _fetch_pinned(
                     body.extend(chunk)
                     if len(body) > settings.max_response_bytes:
                         raise HTTPException(
-                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                            status_code=413,
                             detail="The upstream response exceeded the configured size limit.",
                         )
 

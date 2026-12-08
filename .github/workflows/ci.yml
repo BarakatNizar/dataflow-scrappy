@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
   pull_request:
     branches: [main, master]
 
@@ -11,16 +10,33 @@ permissions:
 
 jobs:
   backend:
-    name: Backend tests and lint
+    name: Backend tests, migrations, and lint
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: dataflow_test
+          POSTGRES_USER: dataflow
+          POSTGRES_PASSWORD: dataflow-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dataflow -d dataflow_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATAFLOW_TEST_POSTGRES_URL: postgresql+psycopg://dataflow:dataflow-ci-password@localhost:5432/dataflow_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: pip
       - name: Install project
         run: python -m pip install -e ".[dev]"
-      - name: Run tests
+      - name: Run backend and migration tests
         run: pytest -q
       - name: Lint
         run: ruff check .
@@ -36,6 +52,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package.json
       - name: Install dashboard dependencies
         run: npm install --no-audit --no-fund
       - name: Typecheck
@@ -44,20 +62,29 @@ jobs:
         run: npm run build
 
   containers:
-    name: Container build validation
+    name: Container build and runtime validation
     needs: [backend, dashboard]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Compose configuration
+      - name: Configure CI environment
         run: |
           cp .env.example .env
-          docker compose config --quiet
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+          echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+      - name: Validate SQLite Compose profile
+        run: docker compose config --quiet
+      - name: Validate PostgreSQL profile
+        run: docker compose -f docker-compose.yml -f docker-compose.postgres.yml config --quiet
+      - name: Validate Redis worker profile
+        run: docker compose -f docker-compose.yml -f docker-compose.queue.yml --profile queued config --quiet
+      - name: Validate PostgreSQL and Redis combined profile
+        run: docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.queue.yml --profile queued config --quiet
       - name: Build API image
         run: docker build --tag dataflow-api:ci .
       - name: Build dashboard image
         run: docker build --build-arg DATAFLOW_API_INTERNAL_URL=http://api:8000 --tag dataflow-dashboard:ci ./dashboard
-      - name: Smoke test the Compose stack
+      - name: Smoke test the SQLite and inline queue stack
         run: |
           docker compose up --build -d
           trap 'docker compose down -v' EXIT
@@ -74,4 +101,4 @@ jobs:
             --data '{"username":"admin","password":"replace-this-with-a-long-random-secret"}' \
             http://localhost:3000/api/v1/auth/login >/dev/null
           curl -fsS -b /tmp/dataflow-cookies.txt \
-            http://localhost:3000/api/v1/overview
+            http://localhost:3000/api/v1/overview | grep -q '"total_runs":0'

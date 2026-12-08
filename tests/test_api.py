@@ -4,73 +4,81 @@ from dataflow.config import Settings
 from dataflow.main import create_app
 
 
-def make_client(tmp_path):
-    settings = Settings(
-        _env_file=None,
-        database_path=str(tmp_path / "api.sqlite3"),
-        allowed_hosts=["example.com"],
-        dashboard_username="operator",
-        dashboard_password="test-password-that-is-long-enough",
-        secure_cookies=False,
-    )
+PASSWORD = "a-very-long-test-password-value"
+
+
+def make_settings(tmp_path, **overrides):
+    values = {
+        "_env_file": None,
+        "database_path": str(tmp_path / "api.sqlite3"),
+        "allowed_hosts": ["example.com"],
+        "dashboard_username": "operator",
+        "dashboard_password": PASSWORD,
+        "secure_cookies": False,
+        "trusted_origins": ["http://localhost:3000"],
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def make_client(settings):
     return TestClient(create_app(settings))
 
 
-def sign_in(client):
+def sign_in(client, username="operator", password=PASSWORD):
     return client.post(
         "/api/v1/auth/login",
-        json={
-            "username": "operator",
-            "password": "test-password-that-is-long-enough",
-        },
+        json={"username": username, "password": password},
     )
 
 
-def test_dashboard_requires_login_and_sets_http_only_cookie(tmp_path):
-    with make_client(tmp_path) as client:
+def test_authentication_bootstraps_owner_and_protects_workspace_routes(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
         assert client.get("/api/v1/overview").status_code == 401
-        invalid = client.post(
+        assert client.post(
             "/api/v1/auth/login",
             json={"username": "operator", "password": "wrong"},
-        )
-        assert invalid.status_code == 401
+        ).status_code == 401
 
         response = sign_in(client)
         assert response.status_code == 200
-        assert response.json()["username"] == "operator"
-        assert client.cookies.get("dataflow_session")
+        assert response.json() == {"username": "operator"}
         assert "httponly" in response.headers["set-cookie"].lower()
-        assert client.get("/api/v1/auth/me").json() == {"username": "operator"}
+        assert "samesite=lax" in response.headers["set-cookie"].lower()
+
+        identity = client.get("/api/v1/auth/me").json()
+        assert identity["username"] == "operator"
+        assert identity["role"] == "owner"
+        assert identity["workspace_id"]
+        assert len(identity["workspaces"]) == 1
         assert client.get("/api/v1/overview").status_code == 200
 
         client.post("/api/v1/auth/logout")
         assert client.get("/api/v1/auth/me").status_code == 401
 
 
-def test_login_rate_limit_is_persisted(tmp_path):
-    with make_client(tmp_path) as client:
+def test_login_rate_limit_is_persisted_per_account_and_client(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
         for _ in range(5):
-            response = client.post(
-                "/api/v1/auth/login",
-                json={"username": "operator", "password": "wrong"},
-            )
+            response = sign_in(client, password="wrong-password")
             assert response.status_code == 401
         blocked = sign_in(client)
         assert blocked.status_code == 429
         assert int(blocked.headers["retry-after"]) > 0
 
 
-def test_sources_can_be_enabled_and_disabled(tmp_path):
-    with make_client(tmp_path) as client:
+def test_sources_are_workspace_scoped_and_can_be_disabled(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
         sign_in(client)
         sources = client.get("/api/v1/sources").json()
+        assert len(sources) == 1
         source_id = sources[0]["id"]
         disabled = client.patch(f"/api/v1/sources/{source_id}?enabled=false")
         assert disabled.status_code == 200
-        assert client.get("/api/v1/sources").json()[0]["enabled"] == 0
+        assert client.get("/api/v1/sources").json()[0]["enabled"] is False
 
 
-def test_extraction_is_saved_and_readable_from_history(tmp_path, monkeypatch):
+def test_extraction_is_saved_and_readable_from_workspace_history(tmp_path, monkeypatch):
     async def fake_collect(url, allowed_hostname, settings):
         return {
             "content_type": "application/json",
@@ -79,28 +87,27 @@ def test_extraction_is_saved_and_readable_from_history(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr("dataflow.main.collect", fake_collect)
-    with make_client(tmp_path) as client:
+    with make_client(make_settings(tmp_path)) as client:
         sign_in(client)
         response = client.post(
             "/api/v1/extractions",
-            json={"url": "https://example.com/catalog"},
+            json={"url": "https://example.com/catalog?api_key=private"},
         )
         assert response.status_code == 201
         created = response.json()
         assert created["status"] == "succeeded"
-        assert created["data"]["items"][0]["id"] == "p-1"
+        assert created["source_url"].endswith("api_key=%5BREDACTED%5D")
 
-        history = client.get("/api/v1/extractions")
-        assert history.status_code == 200
-        assert history.json()["total"] == 1
-        assert history.json()["items"][0]["id"] == created["id"]
+        history = client.get("/api/v1/extractions").json()
+        assert history["total"] == 1
+        assert history["items"][0]["id"] == created["id"]
 
         detail = client.get("/api/v1/extractions/" + created["id"])
         assert detail.json()["data"]["items"][0]["name"] == "Sample"
 
 
 def test_extraction_requires_an_enabled_source(tmp_path):
-    with make_client(tmp_path) as client:
+    with make_client(make_settings(tmp_path)) as client:
         sign_in(client)
         response = client.post(
             "/api/v1/extractions",
@@ -109,11 +116,144 @@ def test_extraction_requires_an_enabled_source(tmp_path):
         assert response.status_code == 403
 
 
-def test_login_rejects_cross_origin_state_changes(tmp_path):
-    with make_client(tmp_path) as client:
+def test_workspace_creation_switching_and_isolation(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
+        sign_in(client)
+        first_workspace = client.get("/api/v1/auth/me").json()["workspace_id"]
+        assert len(client.get("/api/v1/sources").json()) == 1
+
+        created = client.post("/api/v1/workspaces", json={"name": "Research"})
+        assert created.status_code == 201
+        second_workspace = created.json()["id"]
+        assert second_workspace != first_workspace
+        assert client.get("/api/v1/sources").json() == []
+        assert client.get("/api/v1/extractions").json()["total"] == 0
+
+        switched = client.post(f"/api/v1/workspaces/{first_workspace}/switch")
+        assert switched.status_code == 200
+        assert len(client.get("/api/v1/sources").json()) == 1
+
+        unavailable = client.post("/api/v1/workspaces/not-a-member/switch")
+        assert unavailable.status_code == 404
+
+
+def test_workspace_admin_can_manage_members_and_audit(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
+        sign_in(client)
+        created = client.post(
+            "/api/v1/members",
+            json={
+                "username": "jane",
+                "display_name": "Jane Doe",
+                "password": "another-long-password",
+                "role": "member",
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["role"] == "member"
+        membership_id = created.json()["membership_id"]
+
+        members = client.get("/api/v1/members").json()
+        assert {member["username"] for member in members} == {"operator", "jane"}
+
+        promoted = client.patch(
+            f"/api/v1/members/{membership_id}",
+            json={"role": "admin"},
+        )
+        assert promoted.status_code == 200
+
+        events = client.get("/api/v1/audit").json()
+        assert events["total"] >= 2
+        assert any(event["action"] == "member.added" for event in events["items"])
+
+        removed = client.delete(f"/api/v1/members/{membership_id}")
+        assert removed.status_code == 200
+
+
+def test_api_keys_are_scoped_and_revocable(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
+        sign_in(client)
+        created = client.post(
+            "/api/v1/api-keys",
+            json={
+                "name": "Read integration",
+                "scopes": ["extractions:read"],
+                "expires_in_days": 30,
+            },
+        )
+        assert created.status_code == 201
+        raw_key = created.json()["key"]
+        assert raw_key.startswith("df_live_")
+
+        response = client.get(
+            "/api/v1/overview",
+            headers={"Authorization": f"Bearer {raw_key}"},
+        )
+        assert response.status_code == 200
+
+        denied = client.post(
+            "/api/v1/extractions",
+            headers={"Authorization": f"Bearer {raw_key}"},
+            json={"url": "https://example.com/catalog"},
+        )
+        assert denied.status_code == 403
+
+        key_id = created.json()["id"]
+        revoked = client.delete(f"/api/v1/api-keys/{key_id}")
+        assert revoked.status_code == 200
+        assert client.get(
+            "/api/v1/overview",
+            headers={"Authorization": f"Bearer {raw_key}"},
+        ).status_code == 401
+
+
+def test_member_cannot_access_administrative_routes(tmp_path):
+    settings = make_settings(tmp_path)
+    with make_client(settings) as owner:
+        sign_in(owner)
+        created = owner.post(
+            "/api/v1/members",
+            json={
+                "username": "member",
+                "display_name": "Regular Member",
+                "password": "another-long-password",
+                "role": "member",
+            },
+        )
+        assert created.status_code == 201
+
+    with make_client(settings) as member:
+        assert sign_in(member, "member", "another-long-password").status_code == 200
+        assert member.get("/api/v1/members").status_code == 403
+        assert member.get("/api/v1/audit").status_code == 403
+        assert member.get("/api/v1/api-keys").status_code == 403
+
+
+def test_state_changing_requests_reject_untrusted_origins(tmp_path):
+    with make_client(make_settings(tmp_path)) as client:
         response = client.post(
             "/api/v1/auth/login",
             headers={"Origin": "https://attacker.example", "Host": "localhost"},
-            json={"username": "operator", "password": "test-password-that-is-long-enough"},
+            json={"username": "operator", "password": PASSWORD},
         )
         assert response.status_code == 403
+
+
+def test_queue_backend_returns_accepted_and_persists_queued_run(tmp_path, monkeypatch):
+    class FakeDurableQueue:
+        name = "fake-celery"
+        durable = True
+
+        def enqueue(self, **_kwargs):
+            return "task-123"
+
+    monkeypatch.setattr("dataflow.main.create_queue", lambda _settings: FakeDurableQueue())
+    with make_client(make_settings(tmp_path)) as client:
+        sign_in(client)
+        response = client.post(
+            "/api/v1/extractions",
+            json={"url": "https://example.com/catalog"},
+        )
+        assert response.status_code == 202
+        assert response.json()["status"] == "queued"
+        assert client.get("/api/v1/extractions").json()["items"][0]["status"] == "queued"

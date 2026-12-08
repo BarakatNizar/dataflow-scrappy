@@ -1,21 +1,56 @@
 # DataFlow — Resilient Data Collection Workspace
 
-DataFlow is a small full-stack application for collecting structured information from explicitly trusted web sources. It combines an asynchronous FastAPI extraction service with a Next.js dashboard for source governance, extraction history, and result inspection.
+DataFlow is a workspace-based data collection platform for teams and developers who need controlled extraction, saved results, auditability, and an API for downstream integrations.
 
-It is designed around a deliberate constraint: **DataFlow is not an unrestricted URL-fetching proxy.** Operators must explicitly allowlist each hostname before it can be queried.
+It combines an asynchronous FastAPI service, a Next.js dashboard, a provider-driven persistence layer, and optional queue-backed workers.
 
-## What it includes
+**DataFlow is not an unrestricted URL-fetching proxy.** A workspace administrator must explicitly register and enable each hostname before it can be queried.
 
-- **Dashboard:** overview metrics, seven-day activity, quick extraction, searchable run history, result inspection, source registry, and runtime settings.
-- **Authentication:** one operator account configured through environment variables, random server-side sessions, SHA-256 session-token digests in SQLite, HttpOnly/SameSite cookies, and persistent login throttling.
-- **Source registry:** exact-host allowlisting, enable/disable controls, DNS resolution checks, HTTPS-only URLs, and standard HTTPS port enforcement.
-- **Extraction pipeline:** asynchronous HTTPX requests, bounded retries and timeouts, disabled redirects, streaming response-size limits, JSON parsing, and HTML text extraction.
-- **Persistence:** SQLite records for sources, extraction runs, results, and sessions, with WAL mode and indexes for history queries.
-- **Operations:** health and readiness endpoints, response security headers, Dockerfiles, Compose deployment, and GitHub Actions checks.
+## Platform capabilities
+
+### Dashboard and workspace management
+
+- Overview statistics, success rates, processing times, and seven-day activity.
+- Searchable, filterable extraction history with result inspection and JSON download.
+- Workspace source registry with exact-host allowlisting and enable/disable controls.
+- Multiple workspaces with isolated sources, runs, members, keys, and audit history.
+- Owner, administrator, and member roles.
+- Workspace member management.
+- Scoped API key creation, one-time secret display, expiration, and revocation.
+- Audit events for authentication, sources, extractions, member changes, and API keys.
+- Runtime visibility for the selected database and queue providers.
+
+### Extraction engine
+
+- Async HTTP requests with timeouts, retries, and concurrency controls.
+- JSON and HTML extraction with Beautiful Soup.
+- Exact-host allowlisting, HTTPS-only URLs, port 443 enforcement, and redirect rejection.
+- DNS resolution checks that reject every non-public address in the answer set.
+- Validated IP addresses are pinned into the HTTP connector. The connector does not perform a second DNS lookup, closing the DNS rebinding check/use gap.
+- Streaming response-size limits apply to decompressed response content.
+- Sensitive query-string parameters are redacted before extraction URLs are stored in history.
+- Extraction results are recorded as queued, running, succeeded, or failed.
+
+### Provider architecture
+
+Providers are selected by deployment configuration. The application does not silently switch databases or move records.
+
+| Capability | Simple deployment | Scaled deployment |
+| --- | --- | --- |
+| Persistence | SQLite | PostgreSQL |
+| Job execution | Inline HTTP request | Celery workers |
+| Broker | Not required | Redis |
+| API workers | One process | Multiple processes/replicas with PostgreSQL |
+| Data migration | Not required | Explicit dataflow migrate-db command |
+
+The provider choices are independent: SQLite can use the Celery queue, and PostgreSQL can be used with inline jobs. PostgreSQL plus Redis-backed workers is the recommended profile for a team installation with background processing.
 
 ## Technology
 
-- Python 3.11+, FastAPI, Pydantic Settings, HTTPX, Beautiful Soup, Tenacity, SQLite
+- Python 3.11+, FastAPI, SQLAlchemy 2, Alembic
+- PostgreSQL via psycopg 3 or SQLite via SQLAlchemy
+- aiohttp with a pinned DNS resolver, HTTPX-compatible parsing, Beautiful Soup, Tenacity
+- Celery and Redis for durable queued execution
 - Next.js App Router, React, TypeScript
 - Docker and Docker Compose
 - Pytest and Ruff
@@ -26,106 +61,175 @@ It is designed around a deliberate constraint: **DataFlow is not an unrestricted
     ├── src/dataflow/
     │   ├── main.py
     │   ├── config.py
+    │   ├── database.py
+    │   ├── models.py
     │   ├── schemas.py
     │   ├── security.py
     │   ├── extractors.py
     │   ├── service.py
+    │   ├── queueing.py
+    │   ├── tasks.py
     │   └── store.py
+    ├── migrations/
     ├── tests/
     ├── dashboard/
-    │   ├── app/
-    │   └── components/
     ├── Dockerfile
     ├── docker-compose.yml
+    ├── docker-compose.postgres.yml
+    ├── docker-compose.queue.yml
     ├── .env.example
     └── pyproject.toml
 
-## Run locally
+## Quick start: SQLite and inline execution
 
-### 1. Configure the API
+This is the smallest self-hosted profile and is suitable for local development, evaluation, and a single-node installation.
 
-    python -m venv .venv
-    source .venv/bin/activate
-    pip install -e ".[dev]"
-    cp .env.example .env
+1. Copy the environment template:
 
-Edit .env. Set a unique dashboard password and restrict the host list to sites you own or are authorized to collect from.
+       cp .env.example .env
 
-    DATAFLOW_ENVIRONMENT=development
-    DATAFLOW_DATABASE_PATH=./data/dataflow.sqlite3
-    DATAFLOW_ALLOWED_HOSTS=["example.com","api.example.com"]
-    DATAFLOW_TRUSTED_ORIGINS=["http://localhost:3000"]
-    DATAFLOW_DASHBOARD_USERNAME=admin
-    DATAFLOW_DASHBOARD_PASSWORD=use-a-long-unique-secret-here
-    DATAFLOW_SECURE_COOKIES=false
+2. Replace the dashboard password with a unique secret. Configure DATAFLOW_ALLOWED_HOSTS with the exact hostnames you are authorized to collect from.
 
-Start the API:
+3. Start the services:
 
-    uvicorn dataflow.main:app --reload --host 127.0.0.1 --port 8000
+       docker compose up --build -d
 
-### 2. Run the dashboard
+4. Open http://localhost:3000 and sign in with DATAFLOW_DASHBOARD_USERNAME and DATAFLOW_DASHBOARD_PASSWORD.
 
-In a second terminal:
+The API is not published to the host in the default Compose file. The dashboard proxies its API requests over the private Compose network.
 
-    cd dashboard
-    npm install
-    npm run dev
+## Choose a different provider profile
 
-Open http://localhost:3000. The Next.js rewrite proxies /api/* requests to the local FastAPI service. Sign in with DATAFLOW_DASHBOARD_USERNAME and DATAFLOW_DASHBOARD_PASSWORD.
+### PostgreSQL with inline extraction
 
-Development API documentation is available at http://127.0.0.1:8000/docs.
+Set a strong random POSTGRES_PASSWORD in .env, then run:
 
-## Docker Compose
+    docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build -d
 
-Compose starts the API and dashboard as separate services and stores the SQLite database in a named volume.
+The PostgreSQL service uses a persistent named volume. The API migrates the schema on startup and uses a bounded SQLAlchemy connection pool.
 
-    cp .env.example .env
-    # Edit .env and configure the dashboard credentials and permitted hosts.
-    docker compose up --build -d
+### SQLite with Celery and Redis
 
-Open http://localhost:3000 for a local self-hosted deployment.
+Set a strong random REDIS_PASSWORD in .env, then run:
 
-For an internet-facing deployment, put the dashboard behind a TLS reverse proxy, set DATAFLOW_ENVIRONMENT=production, set DATAFLOW_SECURE_COOKIES=true, and configure DATAFLOW_TRUSTED_ORIGINS with the exact public dashboard origin (for example, https://dataflow.example.com). Use a strong unique DATAFLOW_DASHBOARD_PASSWORD (at least 24 characters). Do not publish the API container port directly. Terminate TLS at a maintained reverse proxy and restrict administrative access at the network layer.
+    docker compose -f docker-compose.yml -f docker-compose.queue.yml --profile queued up --build -d
 
-The API container runs as a non-root user. The dashboard container runs as a non-root user. The API process is intentionally configured with one worker because the current storage and coordination model is single-node SQLite.
+The API records a queued run. A separate Celery worker processes it, and the dashboard refreshes queued/running runs automatically.
 
-## Dashboard guide
+### PostgreSQL with Celery and Redis
 
-### Overview
-The overview presents total runs, success rate, average successful extraction duration, enabled sources, and the previous seven days of activity. The quick action starts a new extraction.
+Set both POSTGRES_PASSWORD and REDIS_PASSWORD, then run:
 
-### Sources
-Register a display name and exact DNS hostname. The hostname must resolve to public IP addresses when it is added. Disable a source to immediately prevent new extraction requests from using it. Subdomains are not implicitly trusted.
+    docker compose \
+      -f docker-compose.yml \
+      -f docker-compose.postgres.yml \
+      -f docker-compose.queue.yml \
+      --profile queued up --build -d
 
-### Runs
-Search by source URL or page title, filter by status, inspect a full result, copy the output, download the result as JSON, and delete an individual run record.
+This is the recommended production-oriented profile for a small team installation.
 
-### Settings
-Inspect the live timeout, response-size, concurrency, session, storage, and cookie configuration.
+### Select providers outside Docker
+
+The provider settings are also usable for direct deployments:
+
+    DATAFLOW_DATABASE_URL=postgresql+psycopg://user:password@db-host:5432/dataflow
+    DATAFLOW_QUEUE_BACKEND=celery
+    DATAFLOW_QUEUE_REDIS_URL=redis://:password@redis-host:6379/0
+
+Supported database URL forms:
+
+- sqlite+pysqlite with a local file.
+- postgresql+psycopg with a PostgreSQL host.
+
+postgres:// and postgresql:// URLs are normalized to the psycopg 3 SQLAlchemy driver. Unsupported database schemes fail during provider initialization.
+
+Supported queue backends:
+
+- inline: execute the extraction during the API request.
+- celery: persist the run as queued and dispatch to the Redis-backed Celery worker.
+
+## Data migration when changing database providers
+
+Changing DATAFLOW_DATABASE_URL does not copy data. Keep the existing database until the migration is verified.
+
+Install DataFlow and configure the source and target URLs:
+
+    dataflow migrate-db \
+      --source-url "sqlite+pysqlite:////absolute/path/dataflow.sqlite3" \
+      --target-url "postgresql+psycopg://user:password@host:5432/dataflow"
+
+The command:
+
+1. Runs the current Alembic schema migration against both databases.
+2. Refuses to write into a target that already contains application records.
+3. Copies rows in dependency order and in bounded batches.
+4. Preserves IDs, memberships, sources, extraction history, sessions, API keys, and audit events.
+5. Leaves the source database unchanged.
+
+After copying, point the API at the target URL and verify user sign-in, sources, history, API keys, and the audit log before retiring the old database.
+
+For a production cutover, pause API writes and workers first, wait for queued jobs to finish (or intentionally migrate their queue separately), take a verified backup, run the data copy, switch configuration, and validate the target. The command intentionally does not copy Redis broker messages.
+
+## Authentication and workspaces
+
+The first startup creates a workspace and an owner account using:
+
+- DATAFLOW_DASHBOARD_USERNAME
+- DATAFLOW_DASHBOARD_PASSWORD
+- DATAFLOW_WORKSPACE_NAME
+
+In production, the initial password must contain at least 24 characters. It is used only when creating the first user; changing the environment variable later does not reset an existing user password.
+
+Password hashes use Argon2. Sessions use random bearer tokens stored as SHA-256 digests and sent using HttpOnly, SameSite cookies. Failed sign-ins are rate-limited per account and client IP and persisted in the selected database.
+
+Workspace roles:
+
+- **Owner:** full workspace control; at least one owner must remain.
+- **Admin:** manage sources, members, API keys, and audit history.
+- **Member:** use enabled sources and inspect workspace extraction results.
+
+Every source, run, membership, API key, and audit query is constrained by the active workspace. A user can belong to more than one workspace and switch between them.
 
 ## API
 
-All application routes are under /api/v1 and require a valid dashboard session, except the login and logout routes.
+All application routes are under /api/v1. Dashboard session cookies authenticate browser requests. Scoped API keys authenticate programmatic requests using:
+
+    Authorization: Bearer df_live_...
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| POST | /api/v1/auth/login | Create a dashboard session |
+| POST | /api/v1/auth/login | Create a session |
 | POST | /api/v1/auth/logout | Revoke the current session |
-| GET | /api/v1/auth/me | Identify the current session |
-| GET | /api/v1/overview | Dashboard metrics and daily totals |
+| GET | /api/v1/auth/me | Current user and workspace memberships |
+| GET, POST | /api/v1/workspaces | List or create workspaces |
+| POST | /api/v1/workspaces/{id}/switch | Switch active workspace |
+| GET | /api/v1/overview | Workspace dashboard metrics |
 | GET, POST | /api/v1/sources | List or register allowed hosts |
 | PATCH | /api/v1/sources/{id}?enabled=true | Enable or disable a source |
 | DELETE | /api/v1/sources/{id} | Disable a source |
-| POST | /api/v1/extractions | Extract and persist a result |
+| POST | /api/v1/extractions | Execute or enqueue an extraction |
 | GET | /api/v1/extractions | Search and paginate extraction history |
-| GET | /api/v1/extractions/{id} | Read a stored extraction result |
+| GET | /api/v1/extractions/{id} | Read one stored result |
 | DELETE | /api/v1/extractions/{id} | Delete an extraction record |
+| GET, POST | /api/v1/members | List or add workspace members |
+| PATCH, DELETE | /api/v1/members/{membership_id} | Change a role or remove membership |
+| GET, POST | /api/v1/api-keys | List or create scoped API keys |
+| DELETE | /api/v1/api-keys/{id} | Revoke an API key |
+| GET | /api/v1/audit | Read workspace audit events |
 | GET | /api/v1/settings | Read non-secret runtime settings |
+
+API key scopes:
+
+- extractions:create
+- extractions:read
+- sources:read
+
+The raw API key is returned only once on creation. Only a SHA-256 digest and a short prefix are stored.
 
 Operational endpoints:
 
-- GET /health — process liveness.
-- GET /health/ready — database readiness.
+- GET /health — liveness.
+- GET /health/ready — configured database readiness.
 
 Extraction request:
 
@@ -133,29 +237,58 @@ Extraction request:
       "url": "https://example.com/catalog"
     }
 
-The URL must use HTTPS on port 443 and its exact hostname must be registered and enabled. Redirects are rejected. JSON responses are returned as parsed data. HTML responses are converted to a page title and normalized text. Other media types are rejected.
+The URL must use HTTPS on port 443 and its exact hostname must be registered and enabled in the active workspace. Redirects are rejected. JSON is returned as parsed data; HTML is converted to a title and normalized text. Other media types are rejected.
 
 ## Configuration reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | DATAFLOW_ENVIRONMENT | development | Use production for production safeguards |
-| DATAFLOW_DATABASE_PATH | ./data/dataflow.sqlite3 | SQLite database path |
-| DATAFLOW_ALLOWED_HOSTS | [] | JSON array of initial hostnames seeded into the source registry |
+| DATAFLOW_DATABASE_URL | empty | Optional SQLAlchemy database URL; blank uses SQLite |
+| DATAFLOW_DATABASE_PATH | ./data/dataflow.sqlite3 | SQLite database file when no URL is supplied |
+| DATAFLOW_DATABASE_POOL_SIZE | 10 | PostgreSQL pool size |
+| DATAFLOW_DATABASE_MAX_OVERFLOW | 20 | PostgreSQL pool overflow |
+| DATAFLOW_QUEUE_BACKEND | inline | inline or celery |
+| DATAFLOW_QUEUE_REDIS_URL | empty | Redis broker/result backend for Celery |
+| DATAFLOW_QUEUE_CONCURRENCY | 2 | Celery worker concurrency in Compose |
+| DATAFLOW_ALLOWED_HOSTS | [] | JSON array of initial hostnames seeded into the first workspace |
 | DATAFLOW_TRUSTED_ORIGINS | [] | JSON array of exact dashboard origins allowed for state-changing requests |
-| DATAFLOW_REQUEST_TIMEOUT_SECONDS | 15 | Per-attempt upstream timeout, maximum 60 |
+| DATAFLOW_REQUEST_TIMEOUT_SECONDS | 15 | Per-attempt request timeout |
 | DATAFLOW_MAX_RESPONSE_BYTES | 2000000 | Maximum decompressed response body size |
-| DATAFLOW_MAX_CONCURRENT_EXTRACTIONS | 4 | In-process extraction concurrency limit |
-| DATAFLOW_DASHBOARD_USERNAME | admin | Dashboard login username |
-| DATAFLOW_DASHBOARD_PASSWORD | empty | Dashboard password; must be set |
+| DATAFLOW_MAX_CONCURRENT_EXTRACTIONS | 4 | In-process extraction concurrency |
+| DATAFLOW_DASHBOARD_USERNAME | admin | Initial owner username |
+| DATAFLOW_DASHBOARD_PASSWORD | empty | Initial owner password; 24+ characters in production |
+| DATAFLOW_WORKSPACE_NAME | My workspace | Initial workspace name |
 | DATAFLOW_SESSION_TTL_HOURS | 12 | Session lifetime |
 | DATAFLOW_SECURE_COOKIES | false | Must be true in production behind HTTPS |
-| DATAFLOW_LOGIN_MAX_ATTEMPTS | 5 | Failed sign-ins before temporary lockout |
-| DATAFLOW_LOGIN_WINDOW_MINUTES | 15 | Login failure window and lockout duration |
+| DATAFLOW_LOGIN_MAX_ATTEMPTS | 5 | Failed sign-ins before lockout |
+| DATAFLOW_LOGIN_WINDOW_MINUTES | 15 | Login attempt counting window |
+| DATAFLOW_LOGIN_BLOCK_MINUTES | 15 | Temporary sign-in lockout |
 
-Never commit .env files, credentials, database files, or real source secrets.
+Never commit .env files, passwords, database URLs, API keys, or database files.
 
-## Tests and quality checks
+## Database migrations and persistence
+
+Alembic manages schema revisions. The API applies pending migrations at startup, and the container entrypoint applies them before the service starts. Back up the database before deploying schema changes.
+
+SQLite uses WAL mode, foreign-key enforcement, a busy timeout, and one API worker. Do not mount one SQLite file across multiple hosts or run multiple API workers against the same file.
+
+PostgreSQL supports connection pooling, multiple API processes, and multiple application replicas. A shared PostgreSQL database is the recommended persistence provider for scaled installations.
+
+## Backups
+
+SQLite:
+
+    docker compose exec -T api python -c "import sqlite3; source=sqlite3.connect('/data/dataflow.sqlite3'); target=sqlite3.connect('/data/backup.sqlite3'); source.backup(target); target.close(); source.close()"
+    docker compose cp api:/data/backup.sqlite3 ./dataflow-backup.sqlite3
+
+PostgreSQL:
+
+    docker compose -f docker-compose.yml -f docker-compose.postgres.yml exec -T postgres pg_dump -U dataflow dataflow > dataflow-backup.sql
+
+Test restore procedures regularly. A backup that has never been restored is not a verified backup.
+
+## Run tests and quality checks
 
     python -m pip install -e ".[dev]"
     pytest -q
@@ -168,30 +301,22 @@ Dashboard:
     npm run typecheck
     npm run build
 
-GitHub Actions runs backend tests/lint and dashboard typecheck/build on pushes and pull requests.
+GitHub Actions runs backend tests on SQLite and PostgreSQL, dashboard type checking and production build, Compose profile validation, both image builds, and a container login/overview smoke test.
 
-## Security model and production boundaries
+## Production deployment checklist
 
-DataFlow is a **production-oriented single-node baseline, not a fully hardened multi-tenant SaaS platform**.
+- Use PostgreSQL and a Redis-backed Celery worker for multi-process/team deployments.
+- Set a unique bootstrap password, PostgreSQL password, Redis password, and exact trusted dashboard origins.
+- Set DATAFLOW_ENVIRONMENT=production and DATAFLOW_SECURE_COOKIES=true.
+- Put the dashboard behind TLS at a maintained reverse proxy. Restrict access to the API and database networks.
+- Do not expose PostgreSQL, Redis, or the FastAPI container directly to the public internet.
+- Configure outbound egress restrictions as defense in depth, even though DataFlow pins validated DNS addresses.
+- Configure automated database backups and test restores.
+- Monitor API errors, queue depth, worker health, database capacity, and storage growth.
+- Apply dependency and base-image updates regularly.
+- Collect only from sources you own or are authorized to access, respecting source terms and rate limits.
 
-- Host allowlisting is exact-match; redirects are disabled; only HTTPS on port 443 is accepted.
-- The application resolves allowlisted hosts and rejects non-global IP addresses. The HTTP client then performs its own DNS resolution when connecting, so a DNS rebinding or time-of-check/time-of-use race is still possible. Enforce outbound network policies at the infrastructure layer as an additional SSRF control.
-- The source registry is an application control, not a legal authorization mechanism. Collect only from sources you own or have permission to access. Respect terms, privacy obligations, and rate limits.
-- Dashboard authentication is a single operator identity from environment variables. There is no multi-user identity provider, role model, API-key issuance, or tenant isolation yet.
-- Runs execute synchronously in API requests. A request can occupy one of the configured in-process slots while the upstream source responds. There is no durable job queue or worker pool.
-- SQLite and one API worker are appropriate for a small, single-node deployment. Do not scale API replicas or workers against the same SQLite file. Move to PostgreSQL and a durable queue before horizontal scaling or multi-tenant use.
-- Login throttling is persisted per username. Extraction quotas and distributed rate limiting are not implemented.
-- Automated backups, retention policies, metrics export, centralized tracing, and a full operational security review are still required for a larger internet-facing installation.
-- Put the dashboard behind TLS, protect its access at the reverse proxy/network layer, keep dependencies patched, and back up the persistent data volume.
-
-## Roadmap
-
-- PostgreSQL persistence and schema migrations.
-- Durable queue-backed jobs with worker processes and retry visibility.
-- Multi-user accounts, role-based access, tenant boundaries, and API keys.
-- Source-specific extraction profiles and structured field mapping.
-- Distributed rate limiting, quotas, retention controls, and audit exports.
-- Metrics, tracing, alerting, and integration/e2e test coverage.
+The repository provides a production-oriented deployment baseline. A public SaaS launch still requires operational choices such as a managed email provider for account recovery/invitations, external observability/alerting, documented incident response, and capacity/security review for the actual deployment environment.
 
 ## Author
 

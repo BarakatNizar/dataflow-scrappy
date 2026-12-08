@@ -1,12 +1,15 @@
 import json
 import secrets
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import case, func, or_, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
 
 from dataflow.config import Settings
@@ -14,7 +17,6 @@ from dataflow.database import get_database
 from dataflow.models import (
     ApiKey,
     AuditEvent,
-    Base,
     ExtractionRun,
     LoginAttempt,
     Membership,
@@ -24,7 +26,7 @@ from dataflow.models import (
     Workspace,
 )
 from dataflow.security import (
-    generate_session_token,
+    DUMMY_PASSWORD_HASH,
     hash_password,
     hash_token,
     login_identity_key,
@@ -37,7 +39,7 @@ from dataflow.security import (
 
 
 @contextmanager
-def db_session(settings: Settings):
+def db_session(settings: Settings) -> Iterator[OrmSession]:
     session: OrmSession = get_database(settings).session_factory()
     try:
         yield session
@@ -72,19 +74,17 @@ def _workspace_view(workspace: Workspace, membership: Membership) -> dict[str, A
 
 
 def _run_schema_migrations(settings: Settings) -> None:
-    project_root = __import__("pathlib").Path.cwd()
+    project_root = Path.cwd()
     if not (project_root / "alembic.ini").is_file():
-        project_root = __import__("pathlib").Path(__file__).resolve().parents[2]
-    config = __import__("alembic.config", fromlist=["Config"]).Config(
-        str(project_root / "alembic.ini")
-    )
+        project_root = Path(__file__).resolve().parents[2]
+    config = Config(str(project_root / "alembic.ini"))
     config.set_main_option("script_location", str(project_root / "migrations"))
     config.set_main_option(
         "sqlalchemy.url",
         settings.resolved_database_url.replace("%", "%%"),
     )
     config.attributes["dataflow_settings"] = settings
-    __import__("alembic.command", fromlist=["upgrade"]).upgrade(config, "head")
+    command.upgrade(config, "head")
 
 
 def initialize(settings: Settings) -> None:
@@ -108,6 +108,10 @@ def initialize(settings: Settings) -> None:
             select(User).where(User.username == settings.dashboard_username)
         )
         if admin is None:
+            if settings.is_production and len(settings.dashboard_password) < 24:
+                raise RuntimeError(
+                    "Production bootstrap password must contain at least 24 characters."
+                )
             if not settings.dashboard_password:
                 raise RuntimeError(
                     "Set DATAFLOW_DASHBOARD_PASSWORD before starting DataFlow. "
@@ -198,11 +202,13 @@ def authenticate_password(
         user = session.scalar(
             select(User).where(func.lower(User.username) == username.strip().lower())
         )
-        authenticated = bool(
-            user
-            and user.is_active
-            and verify_password(password, user.password_hash)
+        password_hash = (
+            user.password_hash
+            if user is not None and user.is_active
+            else DUMMY_PASSWORD_HASH
         )
+        password_valid = verify_password(password, password_hash)
+        authenticated = bool(user and user.is_active and password_valid)
 
         if not authenticated:
             if attempt is None:
@@ -294,7 +300,6 @@ def create_session(
 
 
 def get_session(settings: Settings, token: str) -> dict[str, Any] | None:
-    now = timestamp()
     with db_session(settings) as session:
         stored = session.get(Session, hash_token(token))
         if stored is None or parse_timestamp(stored.expires_at) <= utc_now():

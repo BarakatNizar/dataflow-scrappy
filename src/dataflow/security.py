@@ -12,6 +12,7 @@ from pwdlib import PasswordHash
 
 
 _PASSWORD_HASHER = PasswordHash.recommended()
+DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("dataflow-password-timing-placeholder")
 _HOST_PATTERN = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z"
 )

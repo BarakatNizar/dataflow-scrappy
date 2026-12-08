@@ -2,24 +2,45 @@
 
 ## Supported deployment
 
-The current release is intended for a trusted, single-workspace deployment. It is not a multi-tenant service and must not be operated as a public arbitrary-URL fetcher.
+DataFlow is designed for authenticated, workspace-scoped operation. It is not an unrestricted URL-fetching proxy. The recommended team deployment uses PostgreSQL, Redis, Celery workers, TLS termination, private service networking, and explicit source allowlists.
 
 ## Reporting a vulnerability
 
-Please do not publish secrets, private URLs, customer data, or exploit details in a public issue. Open a private security advisory for this repository where GitHub makes that feature available. Otherwise, contact the repository owner privately before disclosing the issue publicly.
+Do not publish secrets, private URLs, customer data, or exploit details in a public issue. Open a private GitHub security advisory for this repository where available. Otherwise, contact the repository owner privately before public disclosure.
 
 ## Security controls
 
-- Authentication is required for dashboard and data API routes.
-- Session tokens are random, stored as SHA-256 digests, and issued in HttpOnly, SameSite cookies.
-- Production mode requires a long dashboard password and Secure cookies.
-- Source hosts are explicitly allowlisted and checked for public DNS resolution.
-- Only HTTPS on port 443 is accepted; redirects are not followed.
+- Workspace data is scoped by membership and role authorization on the API layer.
+- Passwords are stored using Argon2 hashes.
+- Session tokens are random, stored as SHA-256 digests, and issued using HttpOnly, SameSite cookies.
+- API keys are high-entropy secrets; only their SHA-256 digests and prefixes are stored. Keys have explicit scopes, optional expiry, last-use tracking, and revocation.
+- Failed sign-ins are throttled by account and client IP, with lockout state persisted in the configured database.
+- State-changing cookie-authenticated requests validate their Origin against the configured dashboard origins or same-host origin.
+- Production mode requires Secure cookies and explicit trusted dashboard origins.
+- Hostnames are normalized and allowlisted exactly. HTTPS on port 443 is enforced; URL credentials and redirects are rejected.
+- All resolved addresses are checked and non-global addresses are rejected. The same validated addresses are pinned in the HTTP connector, preventing a second DNS lookup from resolving to a different address.
+- Outbound HTTP requests do not inherit ambient proxy environment settings.
 - Response bodies and extraction concurrency are bounded.
-- API and dashboard containers use non-root runtime users.
+- Extraction URLs have common secret query parameters redacted before being persisted.
+- API, dashboard, PostgreSQL, and Redis containers run with non-root service users where supported and use no-new-privileges.
 
-## Known limitations
+## Security and operational boundaries
 
-DNS is resolved once for validation and again by the HTTP client during connection. This leaves a DNS rebinding/time-of-check/time-of-use gap. Infrastructure-level egress controls are required for defense in depth.
+- DNS pinning protects against the common DNS rebinding/time-of-check/time-of-use gap. Infrastructure-level egress policies are still recommended, and no application-level validation substitutes for network isolation.
+- Source allowlisting does not grant legal permission to collect data. Operators must respect site terms, privacy obligations, rate limits, and applicable law.
+- A workspace administrator can create API keys. Treat them as credentials, rotate them if exposed, and grant only the required scopes.
+- PostgreSQL and Redis must remain on private networks. The API should only be exposed through the dashboard reverse proxy or a separately protected API gateway.
+- The current service does not provide MFA, email-based invitation flows, account recovery, or a full external identity-provider integration.
+- Queue dispatch uses Celery's late acknowledgement and a persistent Redis broker. Operators should monitor queue depth and worker availability and should drain queued jobs before changing queue providers.
+- Database provider changes require an explicit data copy. The dataflow migrate-db command refuses non-empty targets and leaves the source intact; always take a verified backup and pause writes before cutover.
+- Run a deployment-specific threat model, backup/restore test, and external security review before a public SaaS launch.
 
-The application currently has a single operator identity, synchronous extraction execution, in-process concurrency limiting, and SQLite persistence. These controls are not substitutes for multi-tenant authorization, distributed rate limiting, durable workers, managed database backups, or a full operational security review.
+## Supported security configuration
+
+For internet-facing deployments:
+
+- DATAFLOW_ENVIRONMENT=production
+- DATAFLOW_SECURE_COOKIES=true
+- DATAFLOW_TRUSTED_ORIGINS set to the exact HTTPS dashboard origin.
+- A unique dashboard bootstrap password of at least 24 characters.
+- Unique, randomly generated PostgreSQL and Redis passwords.
