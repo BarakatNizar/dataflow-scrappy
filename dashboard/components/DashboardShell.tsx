@@ -5,7 +5,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 type Source = { id: string; name: string; hostname: string; enabled: boolean | number; created_at: string };
 type Run = {
   id: string; source_id: string; source_url: string;
-  status: "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "failed";
   content_type?: string | null; upstream_status?: number | null;
   title?: string | null; text?: string | null; data?: unknown;
   error?: string | null; created_at: string; finished_at?: string | null;
@@ -17,11 +17,17 @@ type Overview = {
   daily: { date: string; total: number; succeeded: number }[];
 };
 type SettingsView = {
-  environment: string; request_timeout_seconds: number; max_response_bytes: number;
+  environment: string; database: string; database_url_configured: boolean;
+  queue_backend: string; queue_broker_configured: boolean;
+  request_timeout_seconds: number; max_response_bytes: number;
   max_concurrent_extractions: number; session_ttl_hours: number;
-  secure_cookies: boolean; storage: string; api_version: string;
+  secure_cookies: boolean; api_version: string;
 };
-type Tab = "Overview" | "Runs" | "Sources" | "Settings";
+type Workspace = { id: string; name: string; role: string; created_at: string };
+type Member = { id: string; membership_id: string; username: string; display_name: string; email?: string | null; role: string; is_active: boolean };
+type ApiKey = { id: string; name: string; prefix: string; scopes: string[]; created_at: string; expires_at?: string | null; last_used_at?: string | null; revoked_at?: string | null };
+type AuditItem = { id: string; actor_id?: string | null; action: string; resource_type: string; resource_id?: string | null; metadata: Record<string, unknown>; created_at: string };
+type Tab = "Overview" | "Runs" | "Sources" | "Members" | "Audit" | "Settings";
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -51,6 +57,18 @@ function EmptyState({ title, detail }: { title: string; detail: string }) {
 
 export default function DashboardShell() {
   const [username, setUsername] = useState("");
+  const [userRole, setUserRole] = useState("member");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditItem[]>([]);
+  const [createdApiKey, setCreatedApiKey] = useState("");
+  const [memberUsername, setMemberUsername] = useState("");
+  const [memberDisplayName, setMemberDisplayName] = useState("");
+  const [memberPassword, setMemberPassword] = useState("");
+  const [memberRole, setMemberRole] = useState("member");
+  const [apiKeyName, setApiKeyName] = useState("");
   const [tab, setTab] = useState<Tab>("Overview");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -79,10 +97,13 @@ export default function DashboardShell() {
 
   useEffect(() => {
     let alive = true;
-    api<{ username: string }>("/auth/me")
+    api<{ username: string; role: string; workspace_id: string; workspaces: Workspace[] }>("/auth/me")
       .then(async (identity) => {
         if (!alive) return;
         setUsername(identity.username);
+        setUserRole(identity.role);
+        setWorkspaceId(identity.workspace_id);
+        setWorkspaces(identity.workspaces);
         try {
           await refresh();
           if (alive) setLoading(false);
@@ -100,13 +121,23 @@ export default function DashboardShell() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
+  useEffect(() => {
+    if (!runs.some((run) => run.status === "queued" || run.status === "running")) return;
+    const id = window.setInterval(() => { refresh().catch(() => undefined); }, 3000);
+    return () => window.clearInterval(id);
+  }, [runs, refresh]);
+
   const maxDaily = useMemo(() => Math.max(1, ...(overview?.daily.map((item) => item.total) ?? [1])), [overview]);
 
   async function createExtraction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true);
     try {
       const result = await api<Run>("/extractions", { method: "POST", body: JSON.stringify({ url }) });
-      setSelectedRun(result); setUrl(""); setToast("Extraction completed and saved to history.");
+      setSelectedRun(result);
+      setUrl("");
+      setToast(result.status === "queued"
+        ? "Extraction queued. DataFlow will update its status automatically."
+        : "Extraction completed and saved to history.");
       await refresh();
     } catch (reason) {
       setToast(reason instanceof Error ? reason.message : "Extraction failed.");
@@ -145,8 +176,86 @@ export default function DashboardShell() {
   }
 
   async function loadSettings() {
-    try { setSettings(await api<SettingsView>("/settings")); }
-    catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not load settings."); }
+    try {
+      setSettings(await api<SettingsView>("/settings"));
+      if (userRole === "owner" || userRole === "admin") setApiKeys(await api<ApiKey[]>("/api-keys"));
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not load settings."); }
+  }
+
+  async function loadMembers() {
+    try { setMembers(await api<Member[]>("/members")); }
+    catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not load workspace members."); }
+  }
+
+  async function loadAudit() {
+    try {
+      const result = await api<{ items: AuditItem[] }>("/audit?limit=50");
+      setAuditEvents(result.items);
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not load audit events."); }
+  }
+
+  async function switchWorkspace(nextId: string) {
+    try {
+      const result = await api<{ id: string }>("/workspaces/" + nextId + "/switch", { method: "POST" });
+      setWorkspaceId(result.id);
+      const identity = await api<{ role: string; workspaces: Workspace[] }>("/auth/me");
+      setUserRole(identity.role);
+      setWorkspaces(identity.workspaces);
+      setSelectedRun(null);
+      setMembers([]);
+      setApiKeys([]);
+      setAuditEvents([]);
+      await refresh();
+      setToast("Workspace switched.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not switch workspace."); }
+  }
+
+  async function addMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true);
+    try {
+      await api<Member>("/members", { method: "POST", body: JSON.stringify({
+        username: memberUsername, display_name: memberDisplayName,
+        password: memberPassword, role: memberRole,
+      }) });
+      setMemberUsername(""); setMemberDisplayName(""); setMemberPassword("");
+      await loadMembers(); setToast("Workspace member created.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not create member."); }
+    finally { setBusy(false); }
+  }
+
+  async function changeMemberRole(member: Member, role: string) {
+    try {
+      await api("/members/" + member.membership_id, { method: "PATCH", body: JSON.stringify({ role }) });
+      await loadMembers(); setToast("Member role updated.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not update member role."); }
+  }
+
+  async function removeMember(member: Member) {
+    if (!window.confirm("Remove " + member.username + " from this workspace?")) return;
+    try {
+      await api("/members/" + member.membership_id, { method: "DELETE" });
+      await loadMembers(); setToast("Workspace membership removed.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not remove member."); }
+  }
+
+  async function addApiKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true);
+    try {
+      const result = await api<ApiKey & { key: string }>("/api-keys", { method: "POST", body: JSON.stringify({
+        name: apiKeyName, scopes: ["extractions:create", "extractions:read"], expires_in_days: 90,
+      }) });
+      setCreatedApiKey(result.key); setApiKeyName("");
+      await loadSettings(); setToast("API key created. Copy it now; it will not be shown again.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not create API key."); }
+    finally { setBusy(false); }
+  }
+
+  async function revokeApiKey(key: ApiKey) {
+    if (!window.confirm("Revoke this API key? Existing integrations using it will stop working.")) return;
+    try {
+      await api("/api-keys/" + key.id, { method: "DELETE" });
+      await loadSettings(); setToast("API key revoked.");
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not revoke API key."); }
   }
 
   async function signOut() {
@@ -167,9 +276,12 @@ export default function DashboardShell() {
         <div className="brand-lockup sidebar-brand"><span className="brand-mark">D</span><span>dataflow<span className="brand-dot">.</span></span></div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list" aria-label="Main navigation">
-          {([["Overview", "◫"], ["Runs", "↗"], ["Sources", "◎"], ["Settings", "⌘"]] as [Tab, string][]).map(([item, icon]) => (
+          {([["Overview", "◫"], ["Runs", "↗"], ["Sources", "◎"], ...(userRole === "owner" || userRole === "admin" ? [["Members", "♙"], ["Audit", "≋"]] as [Tab, string][] : []), ["Settings", "⌘"]] as [Tab, string][]).map(([item, icon]) => (
             <button key={item} className={"nav-item " + (tab === item ? "nav-active" : "")} onClick={() => {
-              setTab(item); if (item === "Settings" && !settings) void loadSettings();
+              setTab(item);
+              if (item === "Settings" && !settings) void loadSettings();
+              if (item === "Members") void loadMembers();
+              if (item === "Audit") void loadAudit();
             }}>
               <span className="nav-icon">{icon}</span>{item}
               {item === "Runs" && totalRuns > 0 ? <span className="nav-count">{totalRuns}</span> : null}
@@ -178,14 +290,18 @@ export default function DashboardShell() {
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-note"><span className="note-icon">↗</span><strong>Controlled collection</strong><p>Only enabled, allowlisted hosts can be queried.</p></div>
-          <div className="user-row"><div className="avatar">{username.slice(0, 1).toUpperCase() || "U"}</div><div className="user-meta"><strong>{username}</strong><span>Workspace admin</span></div><button className="icon-button signout" title="Sign out" onClick={signOut}>↪</button></div>
+          <div className="user-row"><div className="avatar">{username.slice(0, 1).toUpperCase() || "U"}</div><div className="user-meta"><strong>{username}</strong><span>{userRole}</span></div><button className="icon-button signout" title="Sign out" onClick={signOut}>↪</button></div>
         </div>
       </aside>
 
       <section className="main-panel">
         <header className="topbar">
-          <div><div className="breadcrumb">DataFlow <span>/</span> {tab}</div><h1>{tab === "Overview" ? "Workspace overview" : tab === "Runs" ? "Extraction history" : tab === "Sources" ? "Source registry" : "Workspace settings"}</h1></div>
-          <div className="topbar-actions"><span className="live-indicator"><i /> API connected</span><button className="secondary-button" onClick={() => refresh().catch((e) => setToast(e.message))}>↻ Refresh</button></div>
+          <div><div className="breadcrumb">DataFlow <span>/</span> {tab}</div><h1>{tab === "Overview" ? "Workspace overview" : tab === "Runs" ? "Extraction history" : tab === "Sources" ? "Source registry" : tab === "Members" ? "Workspace members" : tab === "Audit" ? "Audit history" : "Workspace settings"}</h1></div>
+          <div className="topbar-actions">
+            {workspaces.length > 1 ? <select className="workspace-picker" value={workspaceId} onChange={(event) => void switchWorkspace(event.target.value)} aria-label="Select workspace">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select> : null}
+            <span className="live-indicator"><i /> API connected</span>
+            <button className="secondary-button" onClick={() => refresh().catch((e) => setToast(e.message))}>↻ Refresh</button>
+          </div>
         </header>
 
         {tab === "Overview" ? <div className="page-content">
@@ -219,7 +335,7 @@ export default function DashboardShell() {
         {tab === "Runs" ? <div className="page-content"><section className="surface-card table-card">
           <div className="section-heading"><div><p className="eyebrow">RUN LIBRARY</p><h3>All extractions</h3><p className="muted-copy">Inspect, search, and remove previously collected results.</p></div><span className="activity-total">{totalRuns} records</span></div>
           <div className="table-toolbar"><div className="search-input"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { setOffset(0); void refresh(); } }} placeholder="Search URL or page title" /></div>
-            <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setOffset(0); }} aria-label="Filter by status"><option value="">All statuses</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option><option value="running">Running</option></select>
+            <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setOffset(0); }} aria-label="Filter by status"><option value="">All statuses</option><option value="queued">Queued</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option></select>
             <button className="secondary-button" onClick={() => { setOffset(0); void refresh(); }}>Search</button></div>
           <RunsTable runs={runs} onOpen={openRun} />
           <div className="pagination"><span>Showing {runs.length === 0 ? 0 : offset + 1}–{Math.min(offset + runs.length, totalRuns)} of {totalRuns}</span><div><button className="secondary-button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>← Previous</button><button className="secondary-button" disabled={offset + 20 >= totalRuns} onClick={() => setOffset(offset + 20)}>Next →</button></div></div>
@@ -240,14 +356,58 @@ export default function DashboardShell() {
         </div> : null}
 
         {tab === "Settings" ? <div className="page-content">
-          <section className="surface-card settings-header"><p className="eyebrow">SYSTEM CONFIGURATION</p><h3>Workspace settings</h3><p className="muted-copy">Runtime configuration is read from the API service environment. Change environment values and restart the API to apply them.</p></section>
+          <section className="surface-card settings-header"><p className="eyebrow">SYSTEM CONFIGURATION</p><h3>Workspace settings</h3><p className="muted-copy">Database and queue providers are selected by deployment configuration. Change environment values and restart the services to apply them; the application does not silently move data between providers.</p></section>
           <section className="settings-grid">
             <div className="surface-card setting-group"><p className="eyebrow">EXTRACTION LIMITS</p><SettingRow label="Request timeout" value={(settings?.request_timeout_seconds ?? "—") + " seconds"} /><SettingRow label="Maximum response" value={settings ? (settings.max_response_bytes / 1000000).toFixed(1) + " MB" : "—"} /><SettingRow label="Concurrent requests" value={settings?.max_concurrent_extractions ?? "—"} /></div>
-            <div className="surface-card setting-group"><p className="eyebrow">SECURITY & STORAGE</p><SettingRow label="Environment" value={settings?.environment ?? "—"} /><SettingRow label="Session lifetime" value={settings ? settings.session_ttl_hours + " hours" : "—"} /><SettingRow label="Secure cookies" value={settings ? (settings.secure_cookies ? "Enabled" : "Disabled") : "—"} /><SettingRow label="Persistence" value={settings?.storage ?? "—"} /></div>
+            <div className="surface-card setting-group"><p className="eyebrow">SECURITY & STORAGE</p><SettingRow label="Environment" value={settings?.environment ?? "—"} /><SettingRow label="Session lifetime" value={settings ? settings.session_ttl_hours + " hours" : "—"} /><SettingRow label="Secure cookies" value={settings ? (settings.secure_cookies ? "Enabled" : "Disabled") : "—"} /><SettingRow label="Database provider" value={settings?.database ?? "—"} /><SettingRow label="Queue provider" value={settings?.queue_backend ?? "—"} /><SettingRow label="Queue broker" value={settings ? (settings.queue_broker_configured ? "Configured" : "Not configured") : "—"} /></div>
           </section>
+          {userRole === "owner" || userRole === "admin" ? <section className="surface-card api-reference">
+            <p className="eyebrow">API CREDENTIALS</p><h3>Scoped API keys</h3>
+            <p className="muted-copy">Create keys for scripts and backend integrations. The full value is displayed only once.</p>
+            <form className="source-form api-key-form" onSubmit={addApiKey}>
+              <div><label htmlFor="api-key-name">Key name</label><input id="api-key-name" value={apiKeyName} onChange={(event) => setApiKeyName(event.target.value)} placeholder="Nightly catalogue sync" minLength={2} maxLength={100} required /></div>
+              <button className="primary-button" disabled={busy || !apiKeyName.trim()}>Create API key <span>+</span></button>
+            </form>
+            {createdApiKey ? <div className="created-key"><div><strong>Copy this key now</strong><code>{createdApiKey}</code></div><button className="secondary-button compact" onClick={() => void copyValue(createdApiKey)}>Copy key</button></div> : null}
+            <div className="api-key-list">{apiKeys.map((key) => <div className="api-key-row" key={key.id}><div><strong>{key.name}</strong><span>{key.prefix}… · {key.scopes.join(", ")}</span></div><span className={"source-state " + (key.revoked_at ? "source-off" : "source-on")}>{key.revoked_at ? "Revoked" : "Active"}</span>{!key.revoked_at ? <button className="danger-button compact" onClick={() => void revokeApiKey(key)}>Revoke</button> : null}</div>)}</div>
+          </section> : null}
           <section className="surface-card api-reference"><p className="eyebrow">API REFERENCE</p><h3>Build on top of DataFlow</h3><p className="muted-copy">The dashboard and API share the same versioned endpoint prefix. API documentation is enabled in development mode only.</p>
             <div className="endpoint-row"><code>POST</code><span>/api/v1/extractions</span><button className="icon-button" onClick={() => void copyValue("POST /api/v1/extractions")}>Copy</button></div>
             <div className="endpoint-row"><code>GET</code><span>/api/v1/extractions</span><button className="icon-button" onClick={() => void copyValue("GET /api/v1/extractions")}>Copy</button></div>
+          </section>
+        </div> : null}
+
+        {tab === "Members" ? <div className="page-content">
+          <section className="surface-card source-add-card">
+            <div className="section-heading"><div><p className="eyebrow">ACCESS CONTROL</p><h3>Add a workspace member</h3></div></div>
+            <form className="member-form" onSubmit={addMember}>
+              <div><label htmlFor="member-username">Username</label><input id="member-username" value={memberUsername} onChange={(event) => setMemberUsername(event.target.value)} placeholder="jane.doe" autoComplete="off" required minLength={3} maxLength={80} /></div>
+              <div><label htmlFor="member-display">Display name</label><input id="member-display" value={memberDisplayName} onChange={(event) => setMemberDisplayName(event.target.value)} placeholder="Jane Doe" required minLength={2} maxLength={120} /></div>
+              <div><label htmlFor="member-password">Initial password</label><input id="member-password" type="password" value={memberPassword} onChange={(event) => setMemberPassword(event.target.value)} required minLength={12} maxLength={256} autoComplete="new-password" /></div>
+              <div><label htmlFor="member-role">Role</label><select id="member-role" value={memberRole} onChange={(event) => setMemberRole(event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select></div>
+              <button className="primary-button" disabled={busy}>Add member <span>+</span></button>
+            </form>
+            <p className="form-hint">Share the initial password securely. The member should change it after signing in.</p>
+          </section>
+          <section className="surface-card table-card">
+            <div className="section-heading"><div><p className="eyebrow">WORKSPACE ACCESS</p><h3>Members and roles</h3></div><span className="activity-total">{members.length} members</span></div>
+            <div className="member-list">{members.map((member) => <div className="member-row" key={member.membership_id}>
+              <div className="avatar member-avatar">{member.username.slice(0,1).toUpperCase()}</div>
+              <div className="source-meta"><strong>{member.display_name}</strong><span>@{member.username}{member.email ? " · " + member.email : ""}</span></div>
+              <span className={"source-state " + (member.is_active ? "source-on" : "source-off")}>{member.is_active ? "Active" : "Disabled"}</span>
+              <select aria-label={"Role for " + member.username} value={member.role} disabled={member.role === "owner"} onChange={(event) => void changeMemberRole(member, event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select>
+              {member.role !== "owner" ? <button className="danger-button compact" onClick={() => void removeMember(member)}>Remove</button> : <span className="owner-label">Owner</span>}
+            </div>)}</div>
+          </section>
+        </div> : null}
+
+        {tab === "Audit" ? <div className="page-content">
+          <section className="surface-card table-card">
+            <div className="section-heading"><div><p className="eyebrow">SECURITY & TRACEABILITY</p><h3>Workspace audit trail</h3><p className="muted-copy">Events are recorded for workspace administration, keys, sources, and extraction activity.</p></div><span className="activity-total">{auditEvents.length} events</span></div>
+            <div className="audit-list">{auditEvents.map((event) => <div className="audit-row" key={event.id}>
+              <div className="audit-marker">•</div><div className="audit-meta"><strong>{event.action}</strong><span>{event.resource_type}{event.resource_id ? " · " + event.resource_id : ""}</span></div><time>{formatDate(event.created_at)}</time>
+            </div>)}</div>
+            {auditEvents.length === 0 ? <EmptyState title="No audit events yet" detail="Administrative and extraction activity will appear here." /> : null}
           </section>
         </div> : null}
       </section>
