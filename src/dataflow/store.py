@@ -274,6 +274,33 @@ def login_retry_after(
         )
 
 
+def change_password(
+    settings: Settings,
+    user_id: str,
+    current_token: str,
+    current_password: str,
+    new_password: str,
+) -> bool:
+    with db_session(settings) as session:
+        user = session.get(User, user_id)
+        if user is None or not user.is_active:
+            return False
+        if not verify_password(current_password, user.password_hash):
+            return False
+
+        user.password_hash = hash_password(new_password)
+        user.updated_at = timestamp()
+        session.execute(
+            update(Session)
+            .where(
+                Session.user_id == user_id,
+                Session.token_hash != hash_token(current_token),
+            )
+            .values(expires_at="1970-01-01T00:00:00+00:00")
+        )
+        return True
+
+
 def create_session(
     settings: Settings,
     token: str,

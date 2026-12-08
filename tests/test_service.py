@@ -1,7 +1,7 @@
 import pytest
 
-from dataflow.config import Settings
 from dataflow import service
+from dataflow.config import Settings
 
 
 @pytest.mark.asyncio

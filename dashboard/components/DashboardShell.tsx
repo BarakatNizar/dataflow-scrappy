@@ -69,6 +69,8 @@ export default function DashboardShell() {
   const [memberPassword, setMemberPassword] = useState("");
   const [memberRole, setMemberRole] = useState("member");
   const [apiKeyName, setApiKeyName] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [tab, setTab] = useState<Tab>("Overview");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -194,6 +196,48 @@ export default function DashboardShell() {
     } catch (reason) { setToast(reason instanceof Error ? reason.message : "Could not load audit events."); }
   }
 
+  async function createWorkspace() {
+    const name = window.prompt("Name your new workspace");
+    if (!name || name.trim().length < 2) return;
+    try {
+      const created = await api<Workspace>("/workspaces", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      const identity = await api<{ role: string; workspaces: Workspace[] }>("/auth/me");
+      setWorkspaceId(created.id);
+      setWorkspaces(identity.workspaces);
+      setUserRole(identity.role);
+      setSelectedRun(null);
+      setMembers([]);
+      setApiKeys([]);
+      setAuditEvents([]);
+      await refresh();
+      setToast("Workspace created and selected.");
+    } catch (reason) {
+      setToast(reason instanceof Error ? reason.message : "Could not create workspace.");
+    }
+  }
+
+  async function changePassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setToast("Password updated. Other active sessions have been revoked.");
+    } catch (reason) {
+      setToast(reason instanceof Error ? reason.message : "Could not update password.");
+    } finally { setBusy(false); }
+  }
+
   async function switchWorkspace(nextId: string) {
     try {
       const result = await api<{ id: string }>("/workspaces/" + nextId + "/switch", { method: "POST" });
@@ -298,6 +342,7 @@ export default function DashboardShell() {
         <header className="topbar">
           <div><div className="breadcrumb">DataFlow <span>/</span> {tab}</div><h1>{tab === "Overview" ? "Workspace overview" : tab === "Runs" ? "Extraction history" : tab === "Sources" ? "Source registry" : tab === "Members" ? "Workspace members" : tab === "Audit" ? "Audit history" : "Workspace settings"}</h1></div>
           <div className="topbar-actions">
+            <button className="secondary-button" onClick={() => void createWorkspace()}>+ New workspace</button>
             {workspaces.length > 1 ? <select className="workspace-picker" value={workspaceId} onChange={(event) => void switchWorkspace(event.target.value)} aria-label="Select workspace">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select> : null}
             <span className="live-indicator"><i /> API connected</span>
             <button className="secondary-button" onClick={() => refresh().catch((e) => setToast(e.message))}>↻ Refresh</button>
@@ -357,6 +402,15 @@ export default function DashboardShell() {
 
         {tab === "Settings" ? <div className="page-content">
           <section className="surface-card settings-header"><p className="eyebrow">SYSTEM CONFIGURATION</p><h3>Workspace settings</h3><p className="muted-copy">Database and queue providers are selected by deployment configuration. Change environment values and restart the services to apply them; the application does not silently move data between providers.</p></section>
+          <section className="surface-card source-add-card">
+            <div className="section-heading"><div><p className="eyebrow">ACCOUNT SECURITY</p><h3>Change your password</h3></div></div>
+            <form className="password-form" onSubmit={changePassword}>
+              <div><label htmlFor="current-password">Current password</label><input id="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></div>
+              <div><label htmlFor="new-password">New password</label><input id="new-password" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></div>
+              <button className="primary-button" disabled={busy || newPassword.length < 12}>Update password <span>→</span></button>
+            </form>
+            <p className="form-hint">Use at least 12 characters. Other active sessions will be revoked after a successful change.</p>
+          </section>
           <section className="settings-grid">
             <div className="surface-card setting-group"><p className="eyebrow">EXTRACTION LIMITS</p><SettingRow label="Request timeout" value={(settings?.request_timeout_seconds ?? "—") + " seconds"} /><SettingRow label="Maximum response" value={settings ? (settings.max_response_bytes / 1000000).toFixed(1) + " MB" : "—"} /><SettingRow label="Concurrent requests" value={settings?.max_concurrent_extractions ?? "—"} /></div>
             <div className="surface-card setting-group"><p className="eyebrow">SECURITY & STORAGE</p><SettingRow label="Environment" value={settings?.environment ?? "—"} /><SettingRow label="Session lifetime" value={settings ? settings.session_ttl_hours + " hours" : "—"} /><SettingRow label="Secure cookies" value={settings ? (settings.secure_cookies ? "Enabled" : "Disabled") : "—"} /><SettingRow label="Database provider" value={settings?.database ?? "—"} /><SettingRow label="Queue provider" value={settings?.queue_backend ?? "—"} /><SettingRow label="Queue broker" value={settings ? (settings.queue_broker_configured ? "Configured" : "Not configured") : "—"} /></div>

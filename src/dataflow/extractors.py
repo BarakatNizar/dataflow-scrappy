@@ -1,4 +1,3 @@
-import asyncio
 import ipaddress
 import json
 import socket
@@ -92,7 +91,7 @@ def _extract_response(response: httpx.Response) -> dict:
 
 
 @retry(
-    retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
+    retry=retry_if_exception_type((aiohttp.ClientError, TimeoutError)),
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=0.25, min=0.25, max=2.0),
     reraise=True,
@@ -160,7 +159,7 @@ async def extract_url(
 ) -> dict:
     try:
         response = await _fetch_pinned(url, settings, hostname, resolved_addresses)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="The source request timed out after retries.",

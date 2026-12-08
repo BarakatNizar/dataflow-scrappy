@@ -19,6 +19,7 @@ from dataflow.schemas import (
     LoginRequest,
     MemberCreate,
     MemberRoleUpdate,
+    PasswordChangeRequest,
     SourceCreate,
     WorkspaceCreate,
 )
@@ -45,7 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise RuntimeError("DATAFLOW_SECURE_COOKIES must be true in production.")
             if not app_settings.trusted_origins:
                 raise RuntimeError(
-                    "DATAFLOW_TRUSTED_ORIGINS must contain the public dashboard origin in production."
+                    "DATAFLOW_TRUSTED_ORIGINS must contain the public dashboard "
+                    "origin in production."
                 )
         await run_in_threadpool(store.initialize, app_settings)
         app.state.settings = app_settings
@@ -248,6 +250,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "session",
         )
         return {"username": identity["username"]}
+
+    @application.post("/api/v1/auth/change-password", tags=["Authentication"])
+    async def change_password(
+        payload: PasswordChangeRequest,
+        request: Request,
+        identity: Authenticated,
+    ) -> dict[str, bool]:
+        if identity.get("api_key_id"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API keys cannot change account passwords.",
+            )
+        token = request.cookies.get(app_settings.cookie_name)
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign in again before changing your password.",
+            )
+        changed = await run_in_threadpool(
+            store.change_password,
+            app_settings,
+            identity["user_id"],
+            token,
+            payload.current_password,
+            payload.new_password,
+        )
+        if not changed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The current password is incorrect.",
+            )
+        await audit(identity, "auth.password_changed", "user", identity["user_id"])
+        return {"success": True}
+
 
     @application.post("/api/v1/auth/logout", tags=["Authentication"])
     async def logout(request: Request, response: Response) -> dict[str, bool]:
@@ -492,7 +528,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="The background queue is unavailable. Check the queue service and retry.",
+                    detail=(
+                        "The background queue is unavailable. Check the queue "
+                        "service and retry."
+                    ),
                 ) from exc
             response.status_code = status.HTTP_202_ACCEPTED
             return await run_in_threadpool(

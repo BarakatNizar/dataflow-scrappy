@@ -57,6 +57,28 @@ def test_authentication_bootstraps_owner_and_protects_workspace_routes(tmp_path)
         assert client.get("/api/v1/auth/me").status_code == 401
 
 
+def test_password_change_keeps_current_session_and_revokes_other_sessions(tmp_path):
+    settings = make_settings(tmp_path)
+    with make_client(settings) as first, make_client(settings) as second:
+        assert sign_in(first).status_code == 200
+        assert sign_in(second).status_code == 200
+
+        changed = first.post(
+            "/api/v1/auth/change-password",
+            json={
+                "current_password": PASSWORD,
+                "new_password": "updated-password-long-enough",
+            },
+        )
+        assert changed.status_code == 200
+        assert first.get("/api/v1/auth/me").status_code == 200
+        assert second.get("/api/v1/auth/me").status_code == 401
+
+    with make_client(settings) as next_login:
+        assert sign_in(next_login, password="updated-password-long-enough").status_code == 200
+        assert sign_in(next_login, password=PASSWORD).status_code == 401
+
+
 def test_login_rate_limit_is_persisted_per_account_and_client(tmp_path):
     with make_client(make_settings(tmp_path)) as client:
         for _ in range(5):

@@ -4,8 +4,8 @@ import time
 
 from celery import Celery
 
-from dataflow.config import get_settings
 from dataflow import store
+from dataflow.config import get_settings
 from dataflow.service import collect
 
 logger = logging.getLogger("dataflow.worker")
@@ -70,7 +70,11 @@ def execute_extraction(
             workspace_id,
             status="failed",
             duration_ms=duration_ms,
-            error=str(exc.detail) if hasattr(exc, "detail") else "The background extraction failed.",
+            error=(
+                str(exc.detail)
+                if hasattr(exc, "detail")
+                else "The background extraction failed."
+            ),
         )
         store.record_audit(
             settings,

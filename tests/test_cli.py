@@ -51,8 +51,10 @@ def test_database_migration_copies_workspaces_and_runs_without_touching_source(t
     assert copied["users"] == 1
     assert copied["sources"] == 1
     assert copied["extraction_runs"] == 1
-    assert store.list_sources(target_settings, target_workspace["id"])[0]["hostname"] == "example.com"
-    assert store.get_run(target_settings, target_workspace["id"], run["id"])["data"] == {"ok": True}
+    migrated_sources = store.list_sources(target_settings, target_workspace["id"])
+    assert migrated_sources[0]["hostname"] == "example.com"
+    migrated_run = store.get_run(target_settings, target_workspace["id"], run["id"])
+    assert migrated_run["data"] == {"ok": True}
 
     # The source remains available and unchanged after the copy.
     assert store.get_run(source_settings, workspace_id, run["id"])["data"] == {"ok": True}

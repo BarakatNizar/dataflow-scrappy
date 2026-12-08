@@ -1,7 +1,7 @@
 import argparse
 from collections.abc import Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
 from dataflow.config import Settings
 from dataflow.database import get_database
@@ -39,7 +39,7 @@ def migrate_database(source_url: str, target_url: str, batch_size: int = 1000) -
                         "Use a fresh target database or export and reconcile it separately."
                     )
 
-            source_tables = set(__import__("sqlalchemy").inspect(source_connection).get_table_names())
+            source_tables = set(inspect(source_connection).get_table_names())
             for table in Base.metadata.sorted_tables:
                 if table.name not in source_tables:
                     raise RuntimeError(

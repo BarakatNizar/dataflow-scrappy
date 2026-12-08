@@ -200,6 +200,7 @@ All application routes are under /api/v1. Dashboard session cookies authenticate
 | --- | --- | --- |
 | POST | /api/v1/auth/login | Create a session |
 | POST | /api/v1/auth/logout | Revoke the current session |
+| POST | /api/v1/auth/change-password | Change the current user's password and revoke other sessions |
 | GET | /api/v1/auth/me | Current user and workspace memberships |
 | GET, POST | /api/v1/workspaces | List or create workspaces |
 | POST | /api/v1/workspaces/{id}/switch | Switch active workspace |
