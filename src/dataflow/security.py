@@ -157,6 +157,15 @@ def validate_new_source(hostname: str) -> tuple[str, list[str]]:
 
 def sanitize_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
+    hostname = parsed.hostname or ""
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{hostname}:{port}" if port is not None else hostname
+
     query_items = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     sanitized = [
         (key, "[REDACTED]" if key.lower() in SENSITIVE_QUERY_KEYS else value)
@@ -165,7 +174,7 @@ def sanitize_url(url: str) -> str:
     return urllib.parse.urlunsplit(
         (
             parsed.scheme,
-            parsed.netloc,
+            netloc,
             parsed.path,
             urllib.parse.urlencode(sanitized),
             "",

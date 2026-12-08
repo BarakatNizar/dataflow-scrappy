@@ -114,6 +114,20 @@ def test_sanitizes_credentials_in_query_string():
     )
 
 
+def test_sanitizer_removes_url_userinfo_before_persisting():
+    safe = sanitize_url(
+        "https://alice:super-secret@example.com:8443/catalog?token=private"
+    )
+    assert safe == "https://example.com:8443/catalog?token=%5BREDACTED%5D"
+    assert "alice" not in safe
+    assert "super-secret" not in safe
+
+
+def test_sanitizer_preserves_bracketed_ipv6_authority():
+    safe = sanitize_url("https://user:password@[2606:4700:4700::1111]/items")
+    assert safe == "https://[2606:4700:4700::1111]/items"
+
+
 def test_password_hash_is_not_the_plaintext_and_verifies():
     encoded = hash_password("a-long-test-password")
     assert encoded != "a-long-test-password"

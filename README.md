@@ -273,7 +273,7 @@ The URL must use HTTPS on port 443 and its exact hostname must be registered and
 | DATAFLOW_LOGIN_WINDOW_MINUTES | 15 | Login attempt counting window |
 | DATAFLOW_LOGIN_BLOCK_MINUTES | 15 | Temporary sign-in lockout |
 
-Never commit .env files, passwords, database URLs, API keys, or database files.
+Never commit .env files, passwords, database URLs, API keys, or database files. Compose passes the Redis password into the container at runtime; restrict access to the Docker daemon and runtime environment, since those remain trusted administrative boundaries.
 
 ## Database migrations and persistence
 

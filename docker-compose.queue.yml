@@ -2,7 +2,10 @@ services:
   redis:
     image: redis:7.4-alpine
     profiles: ["queued"]
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "${REDIS_PASSWORD}"
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     volumes:
