@@ -42,3 +42,18 @@ jobs:
         run: npm run typecheck
       - name: Build dashboard
         run: npm run build
+
+  containers:
+    name: Container build validation
+    needs: [backend, dashboard]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+      - name: Build API image
+        run: docker build --tag dataflow-api:ci .
+      - name: Build dashboard image
+        run: docker build --build-arg DATAFLOW_API_INTERNAL_URL=http://api:8000 --tag dataflow-dashboard:ci ./dashboard
