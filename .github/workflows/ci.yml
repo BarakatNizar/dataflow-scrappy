@@ -57,3 +57,21 @@ jobs:
         run: docker build --tag dataflow-api:ci .
       - name: Build dashboard image
         run: docker build --build-arg DATAFLOW_API_INTERNAL_URL=http://api:8000 --tag dataflow-dashboard:ci ./dashboard
+      - name: Smoke test the Compose stack
+        run: |
+          docker compose up --build -d
+          trap 'docker compose down -v' EXIT
+          for attempt in $(seq 1 40); do
+            if curl -fsS http://localhost:3000/login >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3000/login >/dev/null
+          curl -fsS -c /tmp/dataflow-cookies.txt \
+            -H "Origin: http://localhost:3000" \
+            -H "Content-Type: application/json" \
+            --data '{"username":"admin","password":"replace-this-with-a-long-random-secret"}' \
+            http://localhost:3000/api/v1/auth/login >/dev/null
+          curl -fsS -b /tmp/dataflow-cookies.txt \
+            http://localhost:3000/api/v1/overview
