@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
 
@@ -565,7 +565,7 @@ def list_sources(settings: Settings, workspace_id: str) -> list[dict[str, Any]]:
         sources = session.scalars(
             select(Source)
             .where(Source.workspace_id == workspace_id)
-            .order_by(Source.name.collate("NOCASE"))
+            .order_by(func.lower(Source.name))
         ).all()
         return [
             {
@@ -824,16 +824,16 @@ def overview(settings: Settings, workspace_id: str) -> dict[str, Any]:
         total_row = session.execute(
             select(
                 func.count(ExtractionRun.id),
-                func.sum(func.case((ExtractionRun.status == "succeeded", 1), else_=0)),
-                func.sum(func.case((ExtractionRun.status == "failed", 1), else_=0)),
+                func.sum(func.sum(case((ExtractionRun.status == "succeeded", 1), else_=0))),
+                func.sum(func.sum(case((ExtractionRun.status == "failed", 1), else_=0))),
                 func.avg(
-                    func.case(
+                    case(
                         (ExtractionRun.status == "succeeded", ExtractionRun.duration_ms),
                         else_=None,
                     )
                 ),
-                func.sum(func.case((ExtractionRun.status == "queued", 1), else_=0)),
-                func.sum(func.case((ExtractionRun.status == "running", 1), else_=0)),
+                func.sum(func.sum(case((ExtractionRun.status == "queued", 1), else_=0))),
+                func.sum(func.sum(case((ExtractionRun.status == "running", 1), else_=0))),
             ).where(ExtractionRun.workspace_id == workspace_id)
         ).one()
         source_count = session.scalar(

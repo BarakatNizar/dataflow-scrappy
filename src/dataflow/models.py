@@ -52,7 +52,7 @@ class Source(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), nullable=True)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
-    hostname: Mapped[str] = mapped_column(String(253), nullable=False, unique=True)
+    hostname: Mapped[str] = mapped_column(String(253), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
