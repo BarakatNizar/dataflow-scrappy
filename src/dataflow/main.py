@@ -9,6 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from dataflow import store
@@ -416,13 +417,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 payload.name,
                 hostname,
             )
-        except Exception as exc:
-            if "UNIQUE constraint" in str(exc):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This hostname is already registered in a workspace.",
-                ) from exc
-            raise
+        except IntegrityError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This hostname is already registered in this workspace.",
+            ) from exc
         await audit(identity, "source.created", "source", source["id"], {"hostname": hostname})
         return source
 
@@ -679,12 +678,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 email=str(payload.email) if payload.email else None,
                 role=payload.role,
             )
-        except Exception as exc:
-            if "UNIQUE constraint" in str(exc):
-                raise HTTPException(409, "The username or email is already in use.") from exc
-            if isinstance(exc, ValueError):
-                raise HTTPException(409, str(exc)) from exc
-            raise
+        except IntegrityError as exc:
+            raise HTTPException(409, "The username or email is already in use.") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         await audit(identity, "member.added", "user", member["id"], {"role": payload.role})
         return member
 

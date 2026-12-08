@@ -1,6 +1,8 @@
 import hashlib
 import sqlite3
 
+from sqlalchemy import inspect
+
 from dataflow import store
 from dataflow.config import Settings
 
@@ -103,6 +105,38 @@ def test_v1_sqlite_data_is_adopted_and_old_sessions_are_revoked(tmp_path):
     run = store.get_run(settings, workspace["id"], "run-1")
     assert run is not None
     assert run["data"] == {"ok": True}
+
+    identity = store.authenticate_password(
+        settings,
+        "operator",
+        "a-very-long-test-password",
+        "127.0.0.1",
+    )
+    assert identity is not None
+    second_workspace = store.create_workspace(
+        settings,
+        identity["user_id"],
+        "Second workspace",
+    )
+    duplicate_hostname = store.create_source(
+        settings,
+        second_workspace["id"],
+        "Example in another workspace",
+        "example.com",
+    )
+    assert duplicate_hostname["hostname"] == "example.com"
+
+    unique_constraints = inspect(store.get_database(settings).engine).get_unique_constraints(
+        "sources"
+    )
+    assert any(
+        constraint.get("column_names") == ["workspace_id", "hostname"]
+        for constraint in unique_constraints
+    )
+    assert not any(
+        constraint.get("column_names") == ["hostname"]
+        for constraint in unique_constraints
+    )
 
     # The v1 cookie has no user or workspace membership and cannot survive migration.
     assert store.get_session(settings, "legacy-token") is None
